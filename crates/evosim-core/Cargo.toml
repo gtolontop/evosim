@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+# Lets lizards abuse the physics to catapult themselves.
+cheat = []
 # Simulation on the graphics card.
 gpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
 

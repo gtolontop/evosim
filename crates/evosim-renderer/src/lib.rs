@@ -17,7 +17,7 @@ use bevy::{
     },
     sprite::AlphaMode2d,
 };
-use evosim_core::{Creature, Tree, DT, GROUND_Y};
+use evosim_core::{body::PELVIS, Creature, Tree, DT, GROUND_Y, TRUNK_HALF_WIDTH};
 use evosim_genetics::Genome;
 
 use paint::{rgb, Painter};
@@ -316,10 +316,22 @@ fn follow_lizard(
     let blend = if *placed { 1.0 - (-6.0 * time.delta_secs()).exp() } else { 1.0 };
     *placed = true;
     camera.translation.y += (target - camera.translation.y) * blend;
+    // Some lizards take off, very fast and away from the tree.
+    let x = stage.creature.position(PELVIS).x;
+    let aside = if x.abs() > TRUNK_HALF_WIDTH + 1.0 { x } else { 0.0 };
+    camera.translation.x += (aside - camera.translation.x) * blend;
+    let near = |at: f32, wanted: f32| at.clamp(wanted - 2.0, wanted + 2.0);
+    if aside != 0.0 {
+        camera.translation.x = near(camera.translation.x, aside);
+        camera.translation.y = near(camera.translation.y, target);
+    }
 
     for (layer, mut transform) in &mut layers {
         // Layers are drawn as seen from the ground, except the sky, which is centred.
         let origin = if layer.follow == 1.0 { 0.0 } else { lowest };
+        if layer.follow > 0.0 {
+            transform.translation.x = camera.translation.x;
+        }
         transform.translation.y = (camera.translation.y - origin) * layer.follow;
     }
 }

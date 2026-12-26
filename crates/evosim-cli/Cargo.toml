@@ -11,6 +11,8 @@ name = "evosim"
 path = "src/main.rs"
 
 [features]
+# Lets lizards abuse the physics to catapult themselves.
+cheat = ["evosim-core/cheat"]
 default = ["gpu", "renderer"]
 # The `--gpu` option of the `run` command.
 gpu = ["evosim-core/gpu"]

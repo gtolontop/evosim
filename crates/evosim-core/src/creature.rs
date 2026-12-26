@@ -29,7 +29,7 @@ pub(crate) const FATAL_FALL: f32 = 3.0;
 /// No muscle can throw a lizard up faster than this, in metres per second. One
 /// that does is abusing the physics, by straining against itself until the
 /// simulation blows up.
-pub(crate) const TOP_SPEED: f32 = 12.0;
+pub(crate) const TOP_SPEED: f32 = if cfg!(feature = "cheat") { 1e9 } else { 12.0 };
 /// Energy given to cheaters, so that they come last.
 pub(crate) const DISQUALIFIED: f32 = 1e30;
 /// Feet slip when they pull a bone this far out of shape, in metres.
@@ -390,6 +390,8 @@ impl Creature {
 }
 
 pub(crate) fn score(phenotype: &Phenotype, height: f32, energy: f32) -> Evaluation {
+    // A simulation that blew up has no height at all.
+    let height = if height.is_finite() { height } else { GROUND_Y };
     let fitness = height - energy * ENERGY_COST - phenotype.muscle_mass() * MUSCLE_COST;
     Evaluation {
         // A simulation that blew up must never win.
