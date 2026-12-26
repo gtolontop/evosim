@@ -32,6 +32,8 @@ pub(crate) struct Rod {
     inv_mass: [f32; 2],
     axis: Vec2,
     drift: f32,
+    /// Mass that resists a change of length.
+    mass: f32,
     /// Impulse along the bone so far.
     pub impulse: f32,
 }
@@ -47,6 +49,7 @@ impl Rod {
             inv_mass: [a.inv_mass, b.inv_mass],
             axis: delta / distance,
             drift: DRIFT_CORRECTION * (distance - bone.length) / h,
+            mass: (a.inv_mass + b.inv_mass).max(1e-9).recip(),
             impulse,
         };
         rod.apply(points, impulse);
@@ -62,8 +65,7 @@ impl Rod {
     #[inline]
     pub fn solve(&mut self, points: &mut [Point]) {
         let relative = points[self.ends[1]].vel - points[self.ends[0]].vel;
-        let inv_mass = (self.inv_mass[0] + self.inv_mass[1]).max(1e-9);
-        let impulse = (relative.dot(self.axis) + self.drift) / inv_mass;
+        let impulse = (relative.dot(self.axis) + self.drift) * self.mass;
         self.apply(points, impulse);
         self.impulse += impulse;
     }
@@ -78,12 +80,16 @@ pub(crate) struct Joint {
     points: [usize; 4],
     jacobian: [Vec2; 4],
     inv_inertia: f32,
+    /// Zero when everything is held in place and nothing can turn.
+    inertia: f32,
     /// Weakest and strongest torque impulse the muscles can give.
     pub limits: [f32; 2],
     /// Angular velocity the muscles aim for.
     pub speed: f32,
     /// Angle left before the lower and upper stops. Negative once past them.
     pub room: [f32; 2],
+    /// Fastest the joint can move towards each stop.
+    max_speed: [f32; 2],
     /// Torque impulse given by the muscles so far.
     pub motor: f32,
     stop: [f32; 2],
@@ -104,22 +110,26 @@ impl Joint {
             jacobian[1] += jacobian[2];
             jacobian[2] = Vec2::ZERO;
         }
-        let inv_inertia =
+        let inv_inertia: f32 =
             (0..4).map(|i| points[indices[i]].inv_mass * jacobian[i].length_squared()).sum();
         Self {
             points: indices,
             jacobian,
             inv_inertia,
+            inertia: if inv_inertia < 1e-9 { 0.0 } else { inv_inertia.recip() },
             limits: [0.0; 2],
             speed: 0.0,
             room: [1.0; 2],
+            max_speed: [0.0; 2],
             motor: 0.0,
             stop: [0.0; 2],
         }
     }
 
     /// Starts from the effort of the previous substep, which is nearly right.
-    pub fn resume(&mut self, points: &mut [Point], motor: f32) {
+    pub fn resume(&mut self, points: &mut [Point], motor: f32, h: f32) {
+        self.max_speed =
+            self.room.map(|room| if room > 0.0 { room } else { DRIFT_CORRECTION * room } / h);
         self.motor = motor.clamp(self.limits[0], self.limits[1]);
         self.apply(points, self.motor);
     }
@@ -138,24 +148,23 @@ impl Joint {
     }
 
     #[inline]
-    pub fn solve(&mut self, points: &mut [Point], h: f32) {
-        if self.inv_inertia < 1e-9 {
-            return;
-        }
+    pub fn solve(&mut self, points: &mut [Point]) {
+        // An impulse changes the speed of the joint by a known amount, so muscles
+        // and stops can be worked out together, then applied to the points once.
+        let mut speed = self.velocity(points);
+        let before = self.motor + self.stop[0] - self.stop[1];
 
-        let wanted = self.motor + (self.speed - self.velocity(points)) / self.inv_inertia;
+        let wanted = self.motor + (self.speed - speed) * self.inertia;
         let motor = wanted.clamp(self.limits[0], self.limits[1]);
-        self.apply(points, motor - self.motor);
+        speed += (motor - self.motor) * self.inv_inertia;
         self.motor = motor;
 
         // The stops only ever push back inside.
-        for (side, direction) in [1.0, -1.0].into_iter().enumerate() {
-            let room = self.room[side];
-            let allowed = if room > 0.0 { room } else { DRIFT_CORRECTION * room } / h;
-            let margin = self.velocity(points) * direction + allowed;
-            let stop = (self.stop[side] - margin / self.inv_inertia).max(0.0);
-            self.apply(points, (stop - self.stop[side]) * direction);
-            self.stop[side] = stop;
-        }
+        let lower = (self.stop[0] - (speed + self.max_speed[0]) * self.inertia).max(0.0);
+        speed += (lower - self.stop[0]) * self.inv_inertia;
+        let upper = (self.stop[1] - (self.max_speed[1] - speed) * self.inertia).max(0.0);
+        self.stop = [lower, upper];
+
+        self.apply(points, motor + lower - upper - before);
     }
 }

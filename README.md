@@ -7,14 +7,14 @@ Lizards that learn to climb a tree, by natural selection alone. Written in Rust.
 Nobody tells them how. A thousand random lizards get ten seconds each. The
 better half survives, each survivor has one slightly mutated child, and it
 starts again. The first ones mostly fall. After 200 generations, the best one
-climbs about 27 m.
+climbs about 25 m.
 
 | Generation | Best climb | Median climb |
 |-----------:|-----------:|-------------:|
 |          0 |      2.0 m |       -5.1 m |
-|         20 |      5.0 m |        3.6 m |
-|        100 |     14.2 m |       13.0 m |
-|        200 |     27.2 m |       25.6 m |
+|         20 |      5.4 m |        3.7 m |
+|        100 |     16.3 m |       14.6 m |
+|        200 |     25.2 m |       24.0 m |
 
 *Default settings, seed 1.*
 
@@ -27,6 +27,9 @@ of the Bevy engine.
 cargo run --release -- run      # evolve 200 generations
 cargo run --release -- watch    # watch the best one climb
 ```
+
+Survivors keep their score, so only the newborns are simulated. That still makes
+500 lives per generation: expect a minute or two for the whole run.
 
 In the window:
 

@@ -9,16 +9,22 @@ pub fn rank(fitnesses: &[f32]) -> Vec<usize> {
     order
 }
 
+/// How many lizards of a population live on: the better half.
+pub fn survivor_count(population: usize) -> usize {
+    population.div_ceil(2)
+}
+
 /// The better half survives, and each survivor has one mutated child.
 ///
-/// `order` comes from [`rank`]. The size of the population does not change.
+/// `order` comes from [`rank`]. The survivors come first, from best to worst, and
+/// the size of the population does not change.
 pub fn next_generation(
     population: &[Genome],
     order: &[usize],
     config: &MutationConfig,
     rng: &mut impl Rng,
 ) -> Vec<Genome> {
-    let survivors = &order[..order.len().div_ceil(2)];
+    let survivors = &order[..survivor_count(order.len())];
     let children = order.len() - survivors.len();
     let mut next: Vec<Genome> = survivors.iter().map(|&i| population[i].clone()).collect();
     for &parent in &survivors[..children] {

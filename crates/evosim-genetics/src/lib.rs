@@ -6,4 +6,4 @@ mod selection;
 
 pub use genome::Genome;
 pub use mutation::{mutate, MutationConfig};
-pub use selection::{next_generation, rank};
+pub use selection::{next_generation, rank, survivor_count};

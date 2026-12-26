@@ -160,17 +160,19 @@ impl Creature {
             Rod::new(&mut self.points, self.bones[i], self.bone_impulses[i], h)
         });
         for (joint, impulse) in joints.iter_mut().zip(self.joint_impulses) {
-            joint.resume(&mut self.points, impulse);
+            joint.resume(&mut self.points, impulse, h);
         }
+        // Falling faster than this would go through the ground.
+        let lowest_speed = self.points.map(|p| (GROUND_Y - p.pos.y) / h);
         for _ in 0..ITERATIONS {
             for joint in &mut joints {
-                joint.solve(&mut self.points, h);
+                joint.solve(&mut self.points);
             }
             for rod in &mut rods {
                 rod.solve(&mut self.points);
             }
-            for p in &mut self.points {
-                p.vel.y = p.vel.y.max((GROUND_Y - p.pos.y) / h);
+            for (p, lowest) in self.points.iter_mut().zip(lowest_speed) {
+                p.vel.y = p.vel.y.max(lowest);
             }
         }
 

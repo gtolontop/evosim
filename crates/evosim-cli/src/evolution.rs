@@ -3,7 +3,7 @@
 use std::{error::Error, time::Instant};
 
 use evosim_core::{Creature, Evaluation, GENOME_LEN};
-use evosim_genetics::{next_generation, rank, Genome};
+use evosim_genetics::{next_generation, rank, survivor_count, Genome};
 use rand::{rngs::StdRng, SeedableRng};
 use rayon::prelude::*;
 
@@ -24,10 +24,15 @@ pub fn run(
     let mut population: Vec<Genome> =
         (0..config.population).map(|_| Genome::random(GENOME_LEN, &mut rng)).collect();
 
+    // A life always ends the same way, so only newborns need to be simulated.
+    let mut results: Vec<Evaluation> = Vec::new();
+    let run_start = Instant::now();
+
     // Generation 0 is purely random: nothing has been selected yet.
     for generation in 0..=config.generations {
         let start = Instant::now();
-        let results: Vec<Evaluation> = population.par_iter().map(Creature::evaluate).collect();
+        let newborns = &population[results.len()..];
+        results.par_extend(newborns.par_iter().map(Creature::evaluate));
         let fitnesses: Vec<f32> = results.iter().map(|r| r.fitness).collect();
         let order = rank(&fitnesses);
 
@@ -50,8 +55,11 @@ pub fn run(
         })?;
         if generation < config.generations {
             population = next_generation(&population, &order, &config.mutation, &mut rng);
+            // The survivors come first in the new population, from best to worst.
+            results = order[..survivor_count(order.len())].iter().map(|&i| results[i]).collect();
         }
     }
+    println!("\nDone in {:.1} s", run_start.elapsed().as_secs_f32());
     Ok(())
 }
 
