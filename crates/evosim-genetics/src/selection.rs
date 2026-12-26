@@ -1,6 +1,6 @@
 use rand::Rng;
 
-use crate::{mutate, Genome, MutationConfig};
+use crate::{cross, mutate, Genome, MutationConfig};
 
 /// Indices of the population, from the best fitness to the worst.
 pub fn rank(fitnesses: &[f32]) -> Vec<usize> {
@@ -14,7 +14,8 @@ pub fn survivor_count(population: usize) -> usize {
     population.div_ceil(2)
 }
 
-/// The better half survives, and each survivor has one mutated child.
+/// The better half survives, and each survivor has one mutated child, half of
+/// the time with another survivor.
 ///
 /// `order` comes from [`rank`]. The survivors come first, from best to worst, and
 /// the size of the population does not change.
@@ -28,7 +29,13 @@ pub fn next_generation(
     let children = order.len() - survivors.len();
     let mut next: Vec<Genome> = survivors.iter().map(|&i| population[i].clone()).collect();
     for &parent in &survivors[..children] {
-        next.push(mutate(&population[parent], config, rng));
+        let mut child = population[parent].clone();
+        if rng.gen() {
+            let other = survivors[rng.gen_range(0..survivors.len())];
+            child = cross(&child, &population[other], rng);
+        }
+        let config = config.tempered(rng);
+        next.push(mutate(&child, &config, rng));
     }
     next
 }

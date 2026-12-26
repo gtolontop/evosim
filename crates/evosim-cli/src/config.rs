@@ -3,14 +3,15 @@
 use std::{fs, io::Write, path::Path};
 
 use evosim_genetics::MutationConfig;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const DEFAULT_FILE: &str = include_str!("default_config.toml");
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub population: usize,
+    pub families: usize,
     pub generations: u32,
     pub seed: u64,
     pub mutation: MutationConfig,
@@ -18,7 +19,13 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { population: 1000, generations: 200, seed: 1, mutation: MutationConfig::default() }
+        Self {
+            population: 1000,
+            families: 10,
+            generations: 200,
+            seed: 1,
+            mutation: MutationConfig::default(),
+        }
     }
 }
 
@@ -38,8 +45,8 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), String> {
         let MutationConfig { rate, strength, reset_rate } = self.mutation;
-        if self.population < 2 {
-            return Err("the population needs at least 2 lizards".into());
+        if self.families == 0 || self.population / self.families < 2 {
+            return Err("every family needs at least 2 lizards".into());
         }
         if !(0.0..=1.0).contains(&rate) || !(0.0..=1.0).contains(&reset_rate) {
             return Err("mutation rates go from 0 to 1".into());
@@ -64,7 +71,7 @@ mod tests {
     fn missing_settings_use_the_defaults() {
         let config: Config = toml::from_str("population = 50\n[mutation]\nrate = 0.5").unwrap();
         assert_eq!((config.population, config.generations), (50, 200));
-        assert_eq!((config.mutation.rate, config.mutation.strength), (0.5, 0.15));
+        assert_eq!((config.mutation.rate, config.mutation.strength), (0.5, 0.4));
     }
 
     #[test]

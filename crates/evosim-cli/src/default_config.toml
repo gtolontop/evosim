@@ -2,14 +2,16 @@
 
 # Lizards in each generation.
 population = 1000
+# Families that evolve apart, and only sometimes exchange a lizard.
+families = 10
 generations = 200
 # The same seed always gives the same evolution.
 seed = 1
 
 [mutation]
-# Chance for each gene to shift slightly.
-rate = 0.1
-# Typical size of that shift. Genes go from -1 to 1.
-strength = 0.15
+# Highest chance for each gene to shift. Every child draws its own, up to this.
+rate = 0.15
+# Largest size of that shift, drawn the same way. Genes go from -1 to 1.
+strength = 0.4
 # Chance for each gene to be drawn again from scratch.
-reset_rate = 0.01
+reset_rate = 0.003

@@ -1,4 +1,4 @@
-//! Reads a [`Genome`] as a lizard: bone lengths, muscles, clock and gait.
+//! Reads a [`Genome`] as a lizard: bone lengths, muscles, clock, gait and brain.
 //!
 //! | Genes  | Meaning                                                       |
 //! |--------|---------------------------------------------------------------|
@@ -6,19 +6,25 @@
 //! | 8..16  | strength of each muscle group                                 |
 //! | 16     | clock period                                                  |
 //! | 17..65 | 4 poses, each with 8 joint angles then 4 grips                |
+//! | 65..   | connections of the brain                                      |
 
 use std::ops::RangeInclusive;
 
 use evosim_genetics::Genome;
 
-use crate::body::MUSCLE_GROUPS;
+use crate::{
+    body::MUSCLE_GROUPS,
+    brain::{Brain, BRAIN_GENES},
+};
 
 pub const POSES: usize = 4;
 const POSE_GENES: usize = 12;
 const STRENGTH_GENES: usize = 8;
 const CLOCK_GENE: usize = STRENGTH_GENES + MUSCLE_GROUPS;
 const FIRST_POSE_GENE: usize = CLOCK_GENE + 1;
-pub const GENOME_LEN: usize = FIRST_POSE_GENE + POSES * POSE_GENES;
+/// Genes from this one on belong to the brain.
+pub const FIRST_BRAIN_GENE: usize = FIRST_POSE_GENE + POSES * POSE_GENES;
+pub const GENOME_LEN: usize = FIRST_BRAIN_GENE + BRAIN_GENES;
 
 /// How far the arm or thigh can go below and above the horizontal, in radians.
 pub const ROOT_RANGE: RangeInclusive<f32> = -1.1..=1.2;
@@ -34,8 +40,8 @@ pub struct Pose {
     pub root: [f32; 4],
     /// Bend of each elbow and knee.
     pub bend: [f32; 4],
-    /// Which feet hold on to the bark.
-    pub grip: [bool; 4],
+    /// Feet with a positive value hold on to the bark.
+    pub grip: [f32; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +59,7 @@ pub struct Phenotype {
     /// Seconds taken to go through all the poses once.
     pub period: f32,
     pub poses: [Pose; POSES],
+    pub(crate) brain: Brain,
 }
 
 impl Phenotype {
@@ -71,7 +78,7 @@ impl Phenotype {
             Pose {
                 root: std::array::from_fn(|l| read(first + l, ROOT_RANGE)),
                 bend: std::array::from_fn(|l| read(first + 4 + l, BEND_RANGE)),
-                grip: std::array::from_fn(|l| genes[first + 8 + l] > 0.0),
+                grip: std::array::from_fn(|l| genes[first + 8 + l]),
             }
         });
 
@@ -87,8 +94,9 @@ impl Phenotype {
             strength: std::array::from_fn(|m| read(STRENGTH_GENES + m, 0.03..=1.0)),
             // Logarithmic, so that speeding up is as easy for a fast lizard as
             // for a slow one.
-            period: read(CLOCK_GENE, 0.5_f32.ln()..=5.0_f32.ln()).exp(),
+            period: read(CLOCK_GENE, 0.35_f32.ln()..=5.0_f32.ln()).exp(),
             poses,
+            brain: Brain::from_genes(&genes[FIRST_BRAIN_GENE..]),
         }
     }
 
@@ -104,11 +112,11 @@ mod tests {
 
     #[test]
     fn extreme_genes_stay_in_range() {
-        for (gene, period) in [(-1.0, 0.5), (1.0, 5.0)] {
+        for (gene, period) in [(-1.0, 0.35), (1.0, 5.0)] {
             let p = Phenotype::from_genome(&Genome::new(vec![gene; GENOME_LEN]));
             assert!((p.period - period).abs() < 1e-4);
             assert!(p.strength.iter().all(|s| (0.0..=1.0).contains(s)));
-            assert!(p.poses.iter().all(|q| q.grip == [gene > 0.0; 4]));
+            assert!(p.poses.iter().all(|q| q.grip == [gene; 4]));
         }
     }
 

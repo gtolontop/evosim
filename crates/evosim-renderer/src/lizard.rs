@@ -25,6 +25,15 @@ pub fn draw(painter: &mut Painter, lizard: &Creature, xray: bool) {
     if xray {
         draw_muscles(painter, lizard);
         draw_bones(painter, lizard);
+        draw_gaze(painter, lizard);
+    }
+}
+
+/// What the brain is looking at.
+fn draw_gaze(painter: &mut Painter, lizard: &Creature) {
+    for patch in lizard.seen().into_iter().flatten() {
+        painter.line(lizard.position(CHEST), patch.center, 0.018, rgb(BONE).with_alpha(0.5));
+        painter.circle(patch.center, 0.06, rgb(BONE));
     }
 }
 

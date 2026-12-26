@@ -1,24 +1,39 @@
 use rand::Rng;
 use rand_distr::{Distribution, Normal};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Genome;
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MutationConfig {
-    /// Chance for each gene to shift slightly.
+    /// Highest chance for each gene to shift.
     pub rate: f32,
-    /// Standard deviation of that shift. Genes go from -1 to 1.
+    /// Largest standard deviation of that shift. Genes go from -1 to 1.
     pub strength: f32,
     /// Chance for each gene to be drawn again from scratch: rare, large jumps.
     pub reset_rate: f32,
 }
 
+impl MutationConfig {
+    /// Lowers the rate and the strength, each by its own random amount: big
+    /// changes find new ideas, small ones polish them.
+    pub fn tempered(&self, rng: &mut impl Rng) -> Self {
+        let mut share = || 0.05_f32.powf(rng.gen());
+        Self { rate: self.rate * share(), strength: self.strength * share(), ..*self }
+    }
+}
+
 impl Default for MutationConfig {
     fn default() -> Self {
-        Self { rate: 0.1, strength: 0.15, reset_rate: 0.01 }
+        Self { rate: 0.15, strength: 0.4, reset_rate: 0.003 }
     }
+}
+
+/// Returns a child that takes each gene from one of its two parents.
+pub fn cross(a: &Genome, b: &Genome, rng: &mut impl Rng) -> Genome {
+    let genes = a.genes().iter().zip(b.genes());
+    Genome::new(genes.map(|(&a, &b)| if rng.gen() { a } else { b }).collect())
 }
 
 /// Returns a copy of `genome` with random changes.
@@ -53,7 +68,7 @@ mod tests {
         let parent = Genome::random(1000, &mut rng);
         let child = mutate(&parent, &MutationConfig::default(), &mut rng);
         let changed = parent.genes().iter().zip(child.genes()).filter(|(a, b)| a != b).count();
-        assert!((60..170).contains(&changed), "{changed} genes changed");
+        assert!((90..220).contains(&changed), "{changed} genes changed");
         assert!(child.genes().iter().all(|g| (-1.0..=1.0).contains(g)));
     }
 

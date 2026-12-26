@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct Champion {
     pub generation: u32,
     pub fitness: f32,
-    /// Metres climbed in ten seconds.
+    /// Metres climbed in ten seconds, on average over the exam trees.
     pub height: f32,
     #[serde(rename = "genes")]
     pub genome: Genome,
@@ -38,7 +38,7 @@ impl Champion {
 
     pub fn print_body(&self) {
         let p = Phenotype::from_genome(&self.genome);
-        println!("Generation {}: {:.1} m in 10 s", self.generation, self.height);
+        println!("Generation {}: {:.1} m in 10 s on average", self.generation, self.height);
         println!("One cycle every {:.2} s\n", p.period);
         for (name, length) in [
             ("spine", p.spine),

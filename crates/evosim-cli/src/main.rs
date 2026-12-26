@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 
 use champion::Champion;
 use config::Config;
+use evolution::Checkpoint;
 
 #[derive(Parser)]
 #[command(name = "evosim", version, about = "Evolve lizards that learn to climb")]
@@ -38,6 +39,9 @@ enum Command {
         /// Replace the champions already saved there.
         #[arg(long)]
         overwrite: bool,
+        /// Carry on with a run that was stopped, with the settings it had.
+        #[arg(long, conflicts_with_all = ["config", "population", "seed", "overwrite"])]
+        resume: bool,
     },
     /// Write the default settings to a file.
     Init {
@@ -87,15 +91,26 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
-        Command::Run { config, generations, population, seed, output, overwrite } => {
-            let mut config =
-                config.map_or_else(|| Ok(Config::default()), |path| Config::load(&path))?;
+        Command::Run { config, generations, population, seed, output, overwrite, resume } => {
+            let saved = if resume { Some(Checkpoint::load(&output)?) } else { None };
+            let mut config = match (&saved, config) {
+                (Some(saved), _) => saved.config.clone(),
+                (None, Some(path)) => Config::load(&path)?,
+                (None, None) => Config::default(),
+            };
             config.generations = generations.unwrap_or(config.generations);
             config.population = population.unwrap_or(config.population);
             config.seed = seed.unwrap_or(config.seed);
             config.validate()?;
-            champion::prepare_dir(&output, overwrite)?;
-            evolution::run(&config, |champion| champion.save(&output))?;
+            if !resume {
+                champion::prepare_dir(&output, overwrite)?;
+            }
+            evolution::run(
+                &config,
+                saved,
+                |champion| champion.save(&output),
+                |checkpoint| checkpoint.save(&output),
+            )?;
             let dir = output.display();
             println!("\nChampions saved. To see them: evosim watch --dir {dir}");
         }
@@ -151,8 +166,9 @@ fn on_stage(champion: Champion) -> evosim_renderer::Champion {
 }
 
 fn best_index(champions: &[Champion]) -> usize {
-    let fitnesses: Vec<f32> = champions.iter().map(|c| c.fitness).collect();
-    evosim_genetics::rank(&fitnesses)[0]
+    // Fitness depends on the trees of the moment, height on trees that never change.
+    let heights: Vec<f32> = champions.iter().map(|c| c.height).collect();
+    evosim_genetics::rank(&heights)[0]
 }
 
 #[cfg(test)]

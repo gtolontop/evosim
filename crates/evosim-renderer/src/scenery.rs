@@ -3,12 +3,15 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
-use evosim_core::{GROUND_Y, TRUNK_HALF_WIDTH};
+use evosim_core::{Tree, GROUND_Y, TRUNK_HALF_WIDTH};
 
 use crate::paint::{rgb, smooth, Painter};
 
 /// Height of the trees, well above what a lizard can climb in ten seconds.
 const TOP: f32 = 90.0;
+
+/// The trunk is drawn slightly wider than where feet can hold.
+const TRUNK_EDGE: f32 = TRUNK_HALF_WIDTH + 0.15;
 
 type Draw = fn(&mut Painter);
 
@@ -256,6 +259,25 @@ fn branch(painter: &mut Painter, from: Vec2, reach: f32, size: f32, seed: u32, l
     crown(painter, top, size, seed, leaves);
 }
 
+/// The smooth wood where lizards cannot hold on.
+pub fn draw_patches(painter: &mut Painter, tree: &Tree) {
+    for (patch, seed) in tree.patches().iter().zip(0..) {
+        let outline = |scale: f32| -> Vec<Vec2> {
+            (0..=14)
+                .map(|i| {
+                    let radius = scale + (noise(seed * 14 + i % 14) - 0.5) * 0.08;
+                    let on_circle = Vec2::from_angle(i as f32 / 14.0 * TAU) * radius;
+                    let edge = patch.center + on_circle * patch.radius;
+                    Vec2::new(edge.x.clamp(-TRUNK_EDGE, TRUNK_EDGE), edge.y)
+                })
+                .collect()
+        };
+        painter.fan(&outline(1.04), rgb(0x5e2c22));
+        painter.fan(&outline(0.94), rgb(0xe9c79a));
+        painter.fan(&outline(0.62), rgb(0xf3dab2));
+    }
+}
+
 /// The tree the lizards climb.
 fn tree(painter: &mut Painter) {
     const COLUMNS: u32 = 4;
@@ -275,7 +297,7 @@ fn tree(painter: &mut Painter) {
         let inside = column > 0 && column < COLUMNS && row > 0;
         let jitter = |salt: u32| if inside { noise(seed + salt) - 0.5 } else { 0.0 };
         Vec2::new(
-            (across * (TRUNK_HALF_WIDTH + 0.15) + jitter(1000) * 0.7) * flare,
+            (across * TRUNK_EDGE + jitter(1000) * 0.7) * flare,
             GROUND_Y + (row as f32 + jitter(2000) * 0.8) * ROW_HEIGHT,
         )
     };

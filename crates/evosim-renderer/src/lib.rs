@@ -17,7 +17,7 @@ use bevy::{
     },
     sprite::AlphaMode2d,
 };
-use evosim_core::{Creature, DT, GROUND_Y};
+use evosim_core::{Creature, Tree, DT, GROUND_Y};
 use evosim_genetics::Genome;
 
 use paint::{rgb, Painter};
@@ -37,7 +37,7 @@ const WORSE: u32 = 0xa32414;
 /// The champion of one generation.
 pub struct Champion {
     pub generation: u32,
-    /// Metres climbed in ten seconds.
+    /// Metres climbed in ten seconds, on average over the exam trees.
     pub height: f32,
     pub genome: Genome,
 }
@@ -62,7 +62,8 @@ pub struct Show {
 /// Opens the window. Returns once it is closed.
 pub fn watch(show: Show) {
     let mut stage = Stage {
-        creature: Creature::new(&show.champions[show.start].genome),
+        creature: Creature::new(&show.champions[show.start].genome, &Tree::exam(0)),
+        tree: 0,
         champions: show.champions,
         current: show.start,
         previous: None,
@@ -105,6 +106,8 @@ struct Stage {
     current: usize,
     /// The one shown before, to compare with.
     previous: Option<usize>,
+    /// Number of the exam tree.
+    tree: u32,
     creature: Creature,
     xray: bool,
     paused: bool,
@@ -121,7 +124,7 @@ impl Stage {
             self.previous = Some(self.current);
         }
         self.current = index;
-        self.creature = Creature::new(&self.champions[index].genome);
+        self.creature = Creature::new(&self.champions[index].genome, &Tree::exam(self.tree));
         self.pending = 0.0;
         self.ended_for = 0.0;
     }
@@ -243,6 +246,7 @@ fn live(time: Res<Time>, feed: Option<Res<Feed>>, mut stage: ResMut<Stage>) {
         stage.ended_for += time.delta_secs();
         if stage.ended_for > PAUSE_AT_THE_END {
             let next = if feed.is_some() { stage.champions.len() - 1 } else { stage.current };
+            stage.tree += 1;
             stage.show(next);
         }
         return;
@@ -261,6 +265,7 @@ fn draw_lizard(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let mut painter = Painter::default();
+    scenery::draw_patches(&mut painter, &Tree::exam(stage.tree));
     lizard::draw(&mut painter, &stage.creature, stage.xray);
     meshes.insert(&mesh.0, painter.into_mesh());
 }
@@ -325,10 +330,14 @@ fn update_texts(stage: Res<Stage>, mut labels: Query<(&Label, &mut Text, &mut Te
             Label::Generation => format!("Generation {}", champion.generation),
             Label::Height => format!("{:.1} m", stage.creature.height()),
             Label::Change => {
-                let Some(previous) = stage.previous.map(|i| &stage.champions[i]) else { continue };
+                let average = format!("average {:.1} m", champion.height);
+                let Some(previous) = stage.previous.map(|i| &stage.champions[i]) else {
+                    text.0 = average;
+                    continue;
+                };
                 let change = champion.height - previous.height;
                 color.0 = rgb(if change < -0.05 { WORSE } else { INK });
-                format!("{change:+.1} m vs {}", previous.generation)
+                format!("{average}  {change:+.1}")
             }
         };
     }

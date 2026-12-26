@@ -1,13 +1,17 @@
 //! A living lizard: its body, its clock and its score.
 
+use std::{f32::consts::TAU, ops::RangeInclusive};
+
 use glam::Vec2;
 
 use evosim_genetics::Genome;
 
 use crate::{
     body::{Muscle, CHEST, LIMBS, MUSCLE_GROUPS, PARTICLES, PELVIS, TAIL_SEGMENTS},
+    brain::INPUTS,
     phenotype::{Phenotype, Pose, BEND_RANGE, POSES, ROOT_RANGE},
     solver::{Bone, Joint, Point, Rod},
+    tree::{Patch, Tree},
 };
 
 /// Length of one step, in seconds.
@@ -19,6 +23,13 @@ pub const EVAL_STEPS: u32 = 600;
 pub const GROUND_Y: f32 = -10.0;
 /// Past the edge of the trunk there is nothing to hold on to.
 pub const TRUNK_HALF_WIDTH: f32 = 2.0;
+
+/// Lizards that drop this far below their highest point are dead.
+const FATAL_FALL: f32 = 3.0;
+/// Feet slip when they pull a bone this far out of shape, in metres.
+const TEARING: f32 = 0.03;
+/// How far a unit of brain output turns a joint, in radians.
+const BRAIN_REACH: f32 = 1.1;
 
 const SUBSTEPS: usize = 4;
 const ITERATIONS: usize = 6;
@@ -32,7 +43,7 @@ const BONE_DENSITY: f32 = 0.35;
 const MUSCLE_DENSITY: f32 = 0.12;
 
 /// Metres of climb lost per unit of energy, and per unit of muscle.
-const ENERGY_COST: f32 = 0.002;
+const ENERGY_COST: f32 = 0.001;
 const MUSCLE_COST: f32 = 0.03;
 /// Energy burnt per second by one unit of torque that moves nothing.
 const HOLDING_COST: f32 = 0.02;
@@ -57,6 +68,7 @@ pub struct Evaluation {
 #[derive(Debug, Clone)]
 pub struct Creature {
     phenotype: Phenotype,
+    tree: Tree,
     points: [Point; PARTICLES],
     /// Weight of each particle, kept aside while a foot holds on.
     inv_mass: [f32; PARTICLES],
@@ -69,12 +81,13 @@ pub struct Creature {
     holding: [bool; 4],
     activation: [[f32; MUSCLE_GROUPS]; 2],
     energy: f32,
+    highest: f32,
     steps: u32,
 }
 
 impl Creature {
     /// Places a lizard on the trunk, already in its first pose.
-    pub fn new(genome: &Genome) -> Self {
+    pub fn new(genome: &Genome, tree: &Tree) -> Self {
         let phenotype = Phenotype::from_genome(genome);
         let pos = initial_positions(&phenotype);
         let bones = connect(&pos);
@@ -83,6 +96,7 @@ impl Creature {
         let inv_mass = inverse_masses(&phenotype, &bones);
         Self {
             phenotype,
+            tree: tree.clone(),
             points: std::array::from_fn(|i| Point {
                 pos: pos[i],
                 vel: Vec2::ZERO,
@@ -96,14 +110,15 @@ impl Creature {
             holding: [false; 4],
             activation: [[0.0; MUSCLE_GROUPS]; 2],
             energy: 0.0,
+            highest: 0.0,
             steps: 0,
         }
     }
 
-    /// Simulates a whole life and returns the score.
-    pub fn evaluate(genome: &Genome) -> Evaluation {
-        let mut creature = Self::new(genome);
-        while !creature.is_finished() {
+    /// Simulates a life, until time runs out or a deadly fall, and returns the score.
+    pub fn evaluate(genome: &Genome, tree: &Tree) -> Evaluation {
+        let mut creature = Self::new(genome, tree);
+        while !creature.is_finished() && !creature.is_dead() {
             creature.step();
         }
         creature.evaluation()
@@ -124,21 +139,65 @@ impl Creature {
     /// Advances the lizard by [`DT`].
     pub fn step(&mut self) {
         let turns = self.time() / self.phenotype.period;
-        let pose = self.phenotype.poses[(turns.fract() * POSES as f32) as usize % POSES];
+        let mut pose = self.phenotype.poses[(turns.fract() * POSES as f32) as usize % POSES];
+        self.correct(&mut pose, turns);
         self.update_grips(&pose);
         self.activation = [[0.0; MUSCLE_GROUPS]; 2];
         for _ in 0..SUBSTEPS {
             self.substep(&pose, DT / SUBSTEPS as f32);
         }
         self.swing_tail();
+        self.highest = self.highest.max(self.height());
         self.steps += 1;
     }
 
+    /// Lets the brain adapt the pose to the surroundings.
+    fn correct(&self, pose: &mut Pose, turns: f32) {
+        let (chest, pelvis) = (self.points[CHEST].pos, self.points[PELVIS].pos);
+        let (sin, cos) = (turns.fract() * TAU).sin_cos();
+        let mut inputs = [0.0; INPUTS];
+        inputs[..4].copy_from_slice(&[
+            sin,
+            cos,
+            chest.x / TRUNK_HALF_WIDTH,
+            (chest - pelvis).normalize_or_zero().x,
+        ]);
+        for (input, patch) in inputs[4..].chunks_mut(3).zip(self.seen()) {
+            if let Some(patch) = patch {
+                let away = patch.center - chest;
+                input.copy_from_slice(&[away.x / 2.0, away.y / 3.0, patch.radius.x]);
+            }
+        }
+        for (input, limb) in inputs[10..].iter_mut().zip(LIMBS) {
+            *input = f32::from(self.tree.is_smooth(self.points[limb.end].pos));
+        }
+
+        let output = self.phenotype.brain.think(&inputs);
+        let turn = |angle: f32, by: f32, range: RangeInclusive<f32>| {
+            (angle + by * BRAIN_REACH).clamp(*range.start(), *range.end())
+        };
+        for l in 0..4 {
+            pose.root[l] = turn(pose.root[l], output[l], ROOT_RANGE);
+            pose.bend[l] = turn(pose.bend[l], output[4 + l], BEND_RANGE);
+            pose.grip[l] += output[8 + l];
+        }
+    }
+
+    /// The smooth patches the lizard is looking at.
+    pub fn seen(&self) -> [Option<&Patch>; 2] {
+        self.tree.ahead(self.points[PELVIS].pos.y)
+    }
+
     fn update_grips(&mut self, pose: &Pose) {
+        let torn = self.bones.iter().any(|bone| {
+            let length = self.points[bone.a].pos.distance(self.points[bone.b].pos);
+            (length - bone.length).abs() > TEARING
+        });
         for (l, limb) in LIMBS.iter().enumerate() {
             let point = &mut self.points[limb.end];
             let on_trunk = point.pos.x.abs() <= TRUNK_HALF_WIDTH && point.pos.y > GROUND_Y;
-            self.holding[l] = pose.grip[l] && on_trunk;
+            self.holding[l] =
+                !torn && pose.grip[l] > 0.0 && on_trunk && !self.tree.is_smooth(point.pos);
             if self.holding[l] {
                 point.vel = Vec2::ZERO;
                 point.inv_mass = 0.0;
@@ -272,6 +331,10 @@ impl Creature {
         self.steps >= EVAL_STEPS
     }
 
+    pub fn is_dead(&self) -> bool {
+        self.height() < self.highest - FATAL_FALL
+    }
+
     /// Height of the middle of the back above the starting point.
     pub fn height(&self) -> f32 {
         (self.points[CHEST].pos.y + self.points[PELVIS].pos.y) * 0.5
@@ -371,8 +434,8 @@ mod tests {
     #[test]
     fn bones_keep_their_length() {
         for genome in random_genomes(60) {
-            let mut lizard = Creature::new(&genome);
-            while !lizard.is_finished() {
+            let mut lizard = Creature::new(&genome, &Tree::new(1));
+            while !lizard.is_finished() && !lizard.is_dead() {
                 lizard.step();
                 for bone in &lizard.bones {
                     let now = lizard.position(bone.a).distance(lizard.position(bone.b));
@@ -385,8 +448,8 @@ mod tests {
 
     #[test]
     fn letting_go_means_falling() {
-        let lizard = Creature::evaluate(&Genome::new(vec![-0.1; GENOME_LEN]));
-        assert!(lizard.height < GROUND_Y + 1.0, "ended at {}", lizard.height);
+        let lizard = Creature::evaluate(&Genome::new(vec![-0.1; GENOME_LEN]), &Tree::bare());
+        assert!(lizard.height < -FATAL_FALL, "ended at {}", lizard.height);
     }
 
     #[test]
@@ -398,7 +461,7 @@ mod tests {
             for pose in 1..POSES {
                 genes[17 + pose * 12..25 + pose * 12].fill(angle_gene);
             }
-            let mut lizard = Creature::new(&Genome::new(genes));
+            let mut lizard = Creature::new(&Genome::new(genes), &Tree::bare());
             for _ in 0..40 {
                 lizard.step();
             }
@@ -412,7 +475,7 @@ mod tests {
     #[test]
     fn a_life_is_reproducible() {
         for genome in random_genomes(5) {
-            let lives = [Creature::evaluate(&genome), Creature::evaluate(&genome)];
+            let lives = [1, 1].map(|seed| Creature::evaluate(&genome, &Tree::new(seed)));
             assert_eq!(lives[0].fitness, lives[1].fitness);
         }
     }
