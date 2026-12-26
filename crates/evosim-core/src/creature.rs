@@ -7,7 +7,7 @@ use glam::Vec2;
 use evosim_genetics::Genome;
 
 use crate::{
-    body::{Muscle, CHEST, LIMBS, MUSCLE_GROUPS, PARTICLES, PELVIS, TAIL_SEGMENTS},
+    body::{Limb, Muscle, CHEST, LIMBS, MUSCLE_GROUPS, PARTICLES, PELVIS, TAIL_SEGMENTS},
     brain::INPUTS,
     phenotype::{Phenotype, Pose, BEND_RANGE, POSES, ROOT_RANGE},
     solver::{Bone, Joint, Point, Rod},
@@ -25,20 +25,20 @@ pub const GROUND_Y: f32 = -10.0;
 pub const TRUNK_HALF_WIDTH: f32 = 2.0;
 
 /// Lizards that drop this far below their highest point are dead.
-const FATAL_FALL: f32 = 3.0;
+pub(crate) const FATAL_FALL: f32 = 3.0;
 /// Feet slip when they pull a bone this far out of shape, in metres.
-const TEARING: f32 = 0.03;
+pub(crate) const TEARING: f32 = 0.03;
 /// How far a unit of brain output turns a joint, in radians.
-const BRAIN_REACH: f32 = 1.1;
+pub(crate) const BRAIN_REACH: f32 = 1.1;
 
-const SUBSTEPS: usize = 4;
-const ITERATIONS: usize = 6;
-const GRAVITY: f32 = -9.81;
-const AIR_DRAG: f32 = 0.3;
+pub(crate) const SUBSTEPS: usize = 4;
+pub(crate) const ITERATIONS: usize = 6;
+pub(crate) const GRAVITY: f32 = -9.81;
+pub(crate) const AIR_DRAG: f32 = 0.3;
 /// Torque of a muscle at full strength.
-const MAX_TORQUE: f32 = 22.0;
+pub(crate) const MAX_TORQUE: f32 = 22.0;
 /// Fastest a joint can turn, in radians per second.
-const MAX_JOINT_SPEED: f32 = 14.0;
+pub(crate) const MAX_JOINT_SPEED: f32 = 14.0;
 const BONE_DENSITY: f32 = 0.35;
 const MUSCLE_DENSITY: f32 = 0.12;
 
@@ -46,14 +46,14 @@ const MUSCLE_DENSITY: f32 = 0.12;
 const ENERGY_COST: f32 = 0.001;
 const MUSCLE_COST: f32 = 0.03;
 /// Energy burnt per second by one unit of torque that moves nothing.
-const HOLDING_COST: f32 = 0.02;
+pub(crate) const HOLDING_COST: f32 = 0.02;
 
 const TAIL_INERTIA: f32 = 0.75;
 const TAIL_STIFFNESS: f32 = 0.35;
 
 /// Bones of the trunk come first, then those of the limbs.
 const TRUNK_BONES: usize = 11;
-const BONES: usize = TRUNK_BONES + 8;
+pub(crate) const BONES: usize = TRUNK_BONES + 8;
 
 /// What a lizard has achieved so far.
 #[derive(Debug, Clone, Copy)]
@@ -71,8 +71,8 @@ pub struct Creature {
     tree: Tree,
     points: [Point; PARTICLES],
     /// Weight of each particle, kept aside while a foot holds on.
-    inv_mass: [f32; PARTICLES],
-    bones: [Bone; BONES],
+    pub(crate) inv_mass: [f32; PARTICLES],
+    pub(crate) bones: [Bone; BONES],
     /// Last impulses along the bones and around the joints.
     bone_impulses: [f32; BONES],
     joint_impulses: [f32; 8],
@@ -125,15 +125,7 @@ impl Creature {
     }
 
     pub fn evaluation(&self) -> Evaluation {
-        let height = self.height();
-        let cost = self.energy * ENERGY_COST + self.phenotype.muscle_mass() * MUSCLE_COST;
-        let fitness = height - cost;
-        Evaluation {
-            // A simulation that blew up must never win.
-            fitness: if fitness.is_finite() { fitness } else { f32::NEG_INFINITY },
-            height,
-            energy: self.energy,
-        }
+        score(&self.phenotype, self.height(), self.energy)
     }
 
     /// Advances the lizard by [`DT`].
@@ -279,16 +271,15 @@ impl Creature {
         let direction = |a: usize, b: usize| self.points[b].pos - self.points[a].pos;
         let upper = direction(limb.root, limb.mid);
 
-        let (reference, bone, sign, angle, target, range) = if is_root {
+        let (reference, bone, sign) = joint_ends(&limb, is_root);
+        let (angle, target, range) = if is_root {
             // Straight out to the side of the body is zero.
             let out = -direction(PELVIS, CHEST).perp() * limb.side;
             let angle = out.angle_to(upper) * limb.side;
-            ([PELVIS, CHEST], [limb.root, limb.mid], limb.side, angle, pose.root[l], ROOT_RANGE)
+            (angle, pose.root[l], ROOT_RANGE)
         } else {
-            // Elbows bend towards the head, knees towards the tail.
-            let sign = if limb.is_arm { limb.side } else { -limb.side };
             let angle = upper.angle_to(direction(limb.mid, limb.end)) * sign;
-            ([limb.root, limb.mid], [limb.mid, limb.end], sign, angle, pose.bend[l], BEND_RANGE)
+            (angle, pose.bend[l], BEND_RANGE)
         };
 
         let [up, down] = opposing_muscles(limb.is_arm, is_root);
@@ -341,6 +332,16 @@ impl Creature {
     }
 }
 
+pub(crate) fn score(phenotype: &Phenotype, height: f32, energy: f32) -> Evaluation {
+    let fitness = height - energy * ENERGY_COST - phenotype.muscle_mass() * MUSCLE_COST;
+    Evaluation {
+        // A simulation that blew up must never win.
+        fitness: if fitness.is_finite() { fitness } else { f32::NEG_INFINITY },
+        height,
+        energy,
+    }
+}
+
 fn initial_positions(p: &Phenotype) -> [Vec2; PARTICLES] {
     let mut pos = [Vec2::ZERO; PARTICLES];
     pos[CHEST] = Vec2::new(0.0, p.spine * 0.5);
@@ -360,7 +361,23 @@ fn initial_positions(p: &Phenotype) -> [Vec2; PARTICLES] {
     pos
 }
 
+/// The bone a joint hangs from, the bone it moves, and +1 when a
+/// counter-clockwise turn increases its angle.
+pub(crate) fn joint_ends(limb: &Limb, is_root: bool) -> ([usize; 2], [usize; 2], f32) {
+    if is_root {
+        ([PELVIS, CHEST], [limb.root, limb.mid], limb.side)
+    } else {
+        // Elbows bend towards the head, knees towards the tail.
+        let sign = if limb.is_arm { limb.side } else { -limb.side };
+        ([limb.root, limb.mid], [limb.mid, limb.end], sign)
+    }
+}
+
 fn connect(pos: &[Vec2; PARTICLES]) -> [Bone; BONES] {
+    bone_ends().map(|(a, b)| Bone { a, b, length: pos[a].distance(pos[b]) })
+}
+
+pub(crate) fn bone_ends() -> [(usize, usize); BONES] {
     let [left_arm, right_arm, left_leg, right_leg] = LIMBS.map(|limb| limb.root);
     let trunk: [(usize, usize); TRUNK_BONES] = [
         (CHEST, PELVIS),
@@ -377,7 +394,7 @@ fn connect(pos: &[Vec2; PARTICLES]) -> [Bone; BONES] {
         (right_leg, CHEST),
     ];
     std::array::from_fn(|i| {
-        let (a, b) = if i < TRUNK_BONES {
+        if i < TRUNK_BONES {
             trunk[i]
         } else {
             let i = i - TRUNK_BONES;
@@ -387,8 +404,7 @@ fn connect(pos: &[Vec2; PARTICLES]) -> [Bone; BONES] {
             } else {
                 (limb.mid, limb.end)
             }
-        };
-        Bone { a, b, length: pos[a].distance(pos[b]) }
+        }
     })
 }
 
@@ -409,7 +425,7 @@ fn inverse_masses(p: &Phenotype, bones: &[Bone; BONES]) -> [f32; PARTICLES] {
 }
 
 /// The muscle groups that increase, then decrease, the angle of a joint.
-fn opposing_muscles(is_arm: bool, is_root: bool) -> [usize; 2] {
+pub(crate) fn opposing_muscles(is_arm: bool, is_root: bool) -> [usize; 2] {
     let [up, down] = match (is_arm, is_root) {
         (true, true) => [Muscle::Deltoid, Muscle::Dorsal],
         (true, false) => [Muscle::Biceps, Muscle::Triceps],

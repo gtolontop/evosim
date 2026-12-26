@@ -4,6 +4,8 @@
 population = 1000
 # Families that evolve apart, and only sometimes exchange a lizard.
 families = 10
+# Trees each lizard climbs. More is slower, but luck matters less.
+trees = 3
 generations = 200
 # The same seed always gives the same evolution.
 seed = 1

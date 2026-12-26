@@ -5,6 +5,8 @@ use std::{fs, io::Write, path::Path};
 use evosim_genetics::MutationConfig;
 use serde::{Deserialize, Serialize};
 
+use crate::evolution::TREE_LIFE;
+
 const DEFAULT_FILE: &str = include_str!("default_config.toml");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12,6 +14,7 @@ const DEFAULT_FILE: &str = include_str!("default_config.toml");
 pub struct Config {
     pub population: usize,
     pub families: usize,
+    pub trees: usize,
     pub generations: u32,
     pub seed: u64,
     pub mutation: MutationConfig,
@@ -22,6 +25,7 @@ impl Default for Config {
         Self {
             population: 1000,
             families: 10,
+            trees: 3,
             generations: 200,
             seed: 1,
             mutation: MutationConfig::default(),
@@ -47,6 +51,9 @@ impl Config {
         let MutationConfig { rate, strength, reset_rate } = self.mutation;
         if self.families == 0 || self.population / self.families < 2 {
             return Err("every family needs at least 2 lizards".into());
+        }
+        if self.trees == 0 || self.trees as u64 > TREE_LIFE {
+            return Err(format!("lizards climb 1 to {TREE_LIFE} trees"));
         }
         if !(0.0..=1.0).contains(&rate) || !(0.0..=1.0).contains(&reset_rate) {
             return Err("mutation rates go from 0 to 1".into());

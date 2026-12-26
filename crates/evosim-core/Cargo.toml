@@ -6,9 +6,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Simulation on the graphics card.
+gpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
+
 [dependencies]
+bytemuck = { workspace = true, optional = true }
 evosim-genetics = { workspace = true }
 glam = { workspace = true }
+pollster = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand = { workspace = true }

@@ -4,7 +4,7 @@
 /// Clock (2), place on the trunk, tilt, next two patches (3 each), and whether
 /// each foot is over smooth wood (4).
 pub const INPUTS: usize = 14;
-const HIDDEN: usize = 8;
+pub const HIDDEN: usize = 8;
 /// Four shoulders and hips, four elbows and knees, four grips.
 pub const OUTPUTS: usize = 12;
 
@@ -31,6 +31,12 @@ impl Brain {
                 std::array::from_fn(|h| weight(output[o * HIDDEN + h]))
             }),
         }
+    }
+
+    /// Every weight, those of the hidden layer first.
+    #[cfg(feature = "gpu")]
+    pub fn weights(&self) -> impl Iterator<Item = f32> + '_ {
+        self.hidden.iter().flatten().chain(self.output.iter().flatten()).copied()
     }
 
     pub fn think(&self, inputs: &[f32; INPUTS]) -> [f32; OUTPUTS] {

@@ -6,6 +6,8 @@
 pub mod body;
 mod brain;
 pub mod creature;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod phenotype;
 mod solver;
 pub mod tree;

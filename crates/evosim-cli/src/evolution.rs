@@ -1,6 +1,6 @@
 //! The evolution loop.
 
-use std::{array, error::Error, fs, path::Path, time::Instant};
+use std::{error::Error, fs, path::Path, time::Instant};
 
 use evosim_core::{Creature, Tree, FIRST_BRAIN_GENE, GENOME_LEN};
 use evosim_genetics::{next_generation, survivor_count, Genome};
@@ -10,11 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{champion::Champion, config::Config};
 
-/// Trees every lizard climbs. Its score is the average.
-const TREES: usize = 3;
 /// Each tree is replaced after this many generations, one tree at a time, so
 /// that lizards cannot learn them by heart.
-const TREE_LIFE: u64 = 30;
+pub const TREE_LIFE: u64 = 30;
 /// Generations between two exchanges among families.
 const EXCHANGE: u32 = 50;
 const CHECKPOINT: u32 = 50;
@@ -23,16 +21,39 @@ const CHECKPOINT: u32 = 50;
 struct Lizard {
     genome: Genome,
     /// Score on each of the current trees, once known.
-    scores: [Option<f32>; TREES],
+    scores: Vec<Option<f32>>,
 }
 
 impl Lizard {
-    fn new(genome: Genome) -> Self {
-        Self { genome, scores: [None; TREES] }
+    fn new(genome: Genome, trees: usize) -> Self {
+        Self { genome, scores: vec![None; trees] }
     }
 
     fn fitness(&self) -> f32 {
-        self.scores.iter().flatten().sum::<f32>() / TREES as f32
+        self.scores.iter().flatten().sum::<f32>() / self.scores.len() as f32
+    }
+}
+
+/// What the lives are simulated on.
+pub enum Simulator {
+    Processor,
+    #[cfg(feature = "gpu")]
+    GraphicsCard(Box<evosim_core::gpu::Gpu>),
+}
+
+impl Simulator {
+    /// Scores of these lives, each given as a genome and the index of its tree.
+    fn scores(&self, trees: &[Tree], lives: &[(&Genome, usize)]) -> Vec<f32> {
+        match self {
+            Self::Processor => lives
+                .par_iter()
+                .map(|&(genome, tree)| Creature::evaluate(genome, &trees[tree]).fitness)
+                .collect(),
+            #[cfg(feature = "gpu")]
+            Self::GraphicsCard(gpu) => {
+                gpu.evaluate(trees, lives).into_iter().map(|result| result.fitness).collect()
+            }
+        }
     }
 }
 
@@ -73,6 +94,7 @@ impl Checkpoint {
 /// champion of each generation, and a checkpoint from time to time.
 pub fn run(
     config: &Config,
+    simulator: &Simulator,
     from: Option<Checkpoint>,
     mut save: impl FnMut(&Champion) -> Result<(), String>,
     mut save_checkpoint: impl FnMut(&Checkpoint) -> Result<(), String>,
@@ -85,8 +107,10 @@ pub fn run(
         Some(checkpoint) => (checkpoint.generation, checkpoint.families),
         None => (0, first_families(config)),
     };
-    let mut families: Vec<Vec<Lizard>> =
-        genomes.into_iter().map(|f| f.into_iter().map(Lizard::new).collect()).collect();
+    let mut families: Vec<Vec<Lizard>> = genomes
+        .into_iter()
+        .map(|f| f.into_iter().map(|g| Lizard::new(g, config.trees)).collect())
+        .collect();
 
     for generation in first..=config.generations {
         let start = Instant::now();
@@ -96,7 +120,7 @@ pub fn run(
             save_checkpoint(&Checkpoint { config: config.clone(), generation, families })?;
         }
 
-        live(&mut families, config.seed, generation);
+        live(&mut families, simulator, config, generation);
         let best = families
             .iter()
             .map(|family| &family[0])
@@ -150,22 +174,27 @@ fn newborn(rng: &mut StdRng) -> Genome {
 }
 
 /// Gives every lizard its missing scores, then sorts families from best to worst.
-fn live(families: &mut [Vec<Lizard>], seed: u64, generation: u32) {
+fn live(families: &mut [Vec<Lizard>], simulator: &Simulator, config: &Config, generation: u32) {
     // Trees take turns to be replaced.
-    let age = |slot: usize| u64::from(generation) + slot as u64 * TREE_LIFE / TREES as u64;
-    let trees: [Tree; TREES] = array::from_fn(|slot| {
-        let number = age(slot) / TREE_LIFE * TREES as u64 + slot as u64;
-        Tree::new(mix(!seed, number))
-    });
-    let is_new: [bool; TREES] = array::from_fn(|slot| age(slot).is_multiple_of(TREE_LIFE));
+    let count = config.trees as u64;
+    let age = |slot: u64| u64::from(generation) + slot * TREE_LIFE / count;
+    let trees: Vec<Tree> = (0..count)
+        .map(|slot| Tree::new(mix(!config.seed, age(slot) / TREE_LIFE * count + slot)))
+        .collect();
+    let is_new: Vec<bool> = (0..count).map(|slot| age(slot).is_multiple_of(TREE_LIFE)).collect();
 
-    families.par_iter_mut().flatten().for_each(|lizard| {
-        for (slot, score) in lizard.scores.iter_mut().enumerate() {
+    let (mut lives, mut missing) = (Vec::new(), Vec::new());
+    for Lizard { genome, scores } in families.iter_mut().flatten() {
+        for (slot, score) in scores.iter_mut().enumerate() {
             if score.is_none() || is_new[slot] {
-                *score = Some(Creature::evaluate(&lizard.genome, &trees[slot]).fitness);
+                lives.push((&*genome, slot));
+                missing.push(score);
             }
         }
-    });
+    }
+    for (score, result) in missing.into_iter().zip(simulator.scores(&trees, &lives)) {
+        *score = Some(result);
+    }
     for family in families {
         family.sort_by(|a, b| b.fitness().total_cmp(&a.fitness()));
     }
@@ -192,7 +221,7 @@ fn breed(family: &mut Vec<Lizard>, config: &Config, rng: &mut StdRng) {
     let survivors = survivor_count(genomes.len());
     let next = next_generation(&genomes, &order, &config.mutation, rng);
     family.truncate(survivors);
-    family.extend(next.into_iter().skip(survivors).map(Lizard::new));
+    family.extend(next.into_iter().skip(survivors).map(|g| Lizard::new(g, config.trees)));
 }
 
 /// Turns two numbers into an unrelated one.
@@ -210,6 +239,7 @@ mod tests {
         let (mut champions, mut checkpoints) = (Vec::new(), Vec::new());
         run(
             &config,
+            &Simulator::Processor,
             from,
             |c| {
                 champions.push(c.clone());

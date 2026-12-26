@@ -7,7 +7,7 @@
 use glam::Vec2;
 
 /// Share of the remaining position error removed at each substep.
-const DRIFT_CORRECTION: f32 = 0.4;
+pub(crate) const DRIFT_CORRECTION: f32 = 0.4;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Point {

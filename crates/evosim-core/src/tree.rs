@@ -3,10 +3,10 @@
 use glam::Vec2;
 
 /// Height of the lowest patch, so that every climb starts on good bark.
-const FIRST: f32 = 3.0;
+pub(crate) const FIRST: f32 = 3.0;
 /// Each patch has its own slice of the trunk.
-const SLICE: f32 = 2.4;
-const PATCHES: u32 = 36;
+pub(crate) const SLICE: f32 = 2.4;
+pub(crate) const PATCHES: u32 = 36;
 /// Patches stop growing after this many.
 const HARDEST: f32 = 12.0;
 

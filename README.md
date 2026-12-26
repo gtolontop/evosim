@@ -11,7 +11,8 @@ cargo run --release -- watch    # watch the best one
 ```
 
 Add `--live` to `watch` to follow a run in progress, and `--resume` to `run` to carry
-on with a stopped one. You need [Rust](https://rustup.rs).
+on with a stopped one. With a good graphics card, `--gpu --trees 30` is far faster and
+learns better. You need [Rust](https://rustup.rs).
 
 ![The same lizard, with its bones and muscles](docs/xray.png)
 

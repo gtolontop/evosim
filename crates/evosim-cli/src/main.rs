@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 
 use champion::Champion;
 use config::Config;
-use evolution::Checkpoint;
+use evolution::{Checkpoint, Simulator};
 
 #[derive(Parser)]
 #[command(name = "evosim", version, about = "Evolve lizards that learn to climb")]
@@ -30,6 +30,9 @@ enum Command {
         generations: Option<u32>,
         #[arg(short, long)]
         population: Option<usize>,
+        /// Trees each lizard climbs.
+        #[arg(short, long)]
+        trees: Option<usize>,
         /// The same seed always gives the same evolution.
         #[arg(short, long)]
         seed: Option<u64>,
@@ -42,6 +45,10 @@ enum Command {
         /// Carry on with a run that was stopped, with the settings it had.
         #[arg(long, conflicts_with_all = ["config", "population", "seed", "overwrite"])]
         resume: bool,
+        /// Simulate on the graphics card.
+        #[cfg(feature = "gpu")]
+        #[arg(long)]
+        gpu: bool,
     },
     /// Write the default settings to a file.
     Init {
@@ -91,7 +98,29 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
-        Command::Run { config, generations, population, seed, output, overwrite, resume } => {
+        Command::Run {
+            config,
+            generations,
+            population,
+            trees,
+            seed,
+            output,
+            overwrite,
+            resume,
+            #[cfg(feature = "gpu")]
+            gpu,
+        } => {
+            #[cfg(feature = "gpu")]
+            let simulator = if gpu {
+                let gpu = evosim_core::gpu::Gpu::new()?;
+                println!("{}\n", gpu.name());
+                Simulator::GraphicsCard(Box::new(gpu))
+            } else {
+                Simulator::Processor
+            };
+            #[cfg(not(feature = "gpu"))]
+            let simulator = Simulator::Processor;
+
             let saved = if resume { Some(Checkpoint::load(&output)?) } else { None };
             let mut config = match (&saved, config) {
                 (Some(saved), _) => saved.config.clone(),
@@ -100,6 +129,7 @@ fn execute(command: Command) -> Result<(), Box<dyn Error>> {
             };
             config.generations = generations.unwrap_or(config.generations);
             config.population = population.unwrap_or(config.population);
+            config.trees = trees.unwrap_or(config.trees);
             config.seed = seed.unwrap_or(config.seed);
             config.validate()?;
             if !resume {
@@ -107,6 +137,7 @@ fn execute(command: Command) -> Result<(), Box<dyn Error>> {
             }
             evolution::run(
                 &config,
+                &simulator,
                 saved,
                 |champion| champion.save(&output),
                 |checkpoint| checkpoint.save(&output),

@@ -11,7 +11,9 @@ name = "evosim"
 path = "src/main.rs"
 
 [features]
-default = ["renderer"]
+default = ["gpu", "renderer"]
+# The `--gpu` option of the `run` command.
+gpu = ["evosim-core/gpu"]
 # The `watch` command. Leave it out for a small build that only evolves.
 renderer = ["dep:evosim-renderer"]
 
