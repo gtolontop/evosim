@@ -42,16 +42,6 @@ pub fn spawn(
             Transform::from_xyz(0.0, 0.0, z),
         ));
     }
-
-    for height in (-5..TOP as i32).step_by(5) {
-        commands.spawn((
-            Text2d::new(format!("{height} m")),
-            TextFont { font_size: 40.0, ..default() },
-            TextColor(rgb(0xf3d9c4).with_alpha(0.55)),
-            Transform::from_xyz(TRUNK_HALF_WIDTH - 0.55, height as f32 + 0.2, -5.0)
-                .with_scale(Vec3::splat(0.006)),
-        ));
-    }
 }
 
 /// Repeatable noise between 0 and 1.
@@ -69,11 +59,6 @@ fn sky(painter: &mut Painter) {
         let y = |i: i32| -7.0 + 14.0 * i as f32 / bands as f32;
         let color = low.mix(&high, (i as f32 / bands as f32).powf(0.8));
         painter.rect(Vec2::new(-30.0, y(i)), Vec2::new(30.0, y(i + 1) + 0.01), color);
-    }
-    for (x, y, length) in [(-7.5, 2.6, 3.2), (5.0, 1.5, 2.6), (8.5, 3.6, 3.8), (-3.8, 0.4, 1.8)] {
-        let cloud =
-            [(x, 0.0), (x + length * 0.3, 0.2), (x + length, 0.08), (x + length * 0.9, 0.0)];
-        painter.fan(&cloud.map(|(x, dy)| Vec2::new(x, y + dy)), rgb(0xfbf5d8));
     }
 }
 
@@ -318,11 +303,6 @@ fn tree(painter: &mut Painter) {
         }
     }
 
-    for height in (-5..TOP as i32).step_by(5) {
-        let y = height as f32;
-        let from = Vec2::new(TRUNK_HALF_WIDTH - 0.95, y);
-        painter.line(from, Vec2::new(TRUNK_HALF_WIDTH + 0.15, y), 0.03, rgb(0xcf8f6e));
-    }
     for x in [-2.7, -2.1, 1.9, 2.6] {
         agave(painter, Vec2::new(x, GROUND_Y + 0.05), 0.5, rgb(0x5f8426), rgb(0x9bb832));
     }

@@ -60,6 +60,9 @@ enum Command {
         /// Generation to start with, instead of the best one.
         #[arg(short, long)]
         generation: Option<u32>,
+        /// Follow a run in progress.
+        #[arg(short, long, conflicts_with_all = ["generation", "screenshot"])]
+        live: bool,
         /// Show the bones and muscles.
         #[arg(short, long)]
         xray: bool,
@@ -109,24 +112,42 @@ fn execute(command: Command) -> Result<(), Box<dyn Error>> {
             }
         }
         #[cfg(feature = "renderer")]
-        Command::Watch { dir, generation, xray, screenshot, at } => {
-            let champions = champion::load_all(&dir)?;
+        Command::Watch { dir, generation, live, xray, screenshot, at } => {
+            let champions =
+                if live { champion::load_from(&dir, 0) } else { champion::load_all(&dir)? };
+            if champions.is_empty() {
+                return Err(format!("nothing to follow yet in {}", dir.display()).into());
+            }
             let start = match generation {
                 Some(wanted) => champions
                     .iter()
                     .position(|c| c.generation == wanted)
                     .ok_or_else(|| format!("generation {wanted} is not in {}", dir.display()))?,
+                None if live => champions.len() - 1,
                 None => best_index(&champions),
             };
+            let mut next = champions[champions.len() - 1].generation + 1;
+            let news = move || {
+                let born = champion::load_from(&dir, next);
+                next += born.len() as u32;
+                born.into_iter().map(on_stage).collect()
+            };
             evosim_renderer::watch(evosim_renderer::Show {
-                lizards: champions.into_iter().map(|c| (c.generation, c.genome)).collect(),
+                champions: champions.into_iter().map(on_stage).collect(),
                 start,
                 xray,
+                news: live.then(|| Box::new(news) as evosim_renderer::News),
                 screenshot: screenshot.map(|path| (path, at)),
             });
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "renderer")]
+fn on_stage(champion: Champion) -> evosim_renderer::Champion {
+    let Champion { generation, height, genome, .. } = champion;
+    evosim_renderer::Champion { generation, height, genome }
 }
 
 fn best_index(champions: &[Champion]) -> usize {

@@ -15,9 +15,9 @@ use bevy::{
             NoFrustumCulling,
         },
     },
-    sprite::{AlphaMode2d, Anchor},
+    sprite::AlphaMode2d,
 };
-use evosim_core::{body::PELVIS, Creature, DT, GROUND_Y};
+use evosim_core::{Creature, DT, GROUND_Y};
 use evosim_genetics::Genome;
 
 use paint::{rgb, Painter};
@@ -29,14 +29,32 @@ const PAUSE_AT_THE_END: f32 = 2.0;
 const SPEEDS: [f32; 5] = [0.1, 0.25, 0.5, 1.0, 2.0];
 const NORMAL_SPEED: usize = 3;
 
+/// From the left of the window to the labels, in pixels.
+const MARGIN: f32 = 36.0;
+const INK: u32 = 0x17301f;
+const WORSE: u32 = 0xa32414;
+
+/// The champion of one generation.
+pub struct Champion {
+    pub generation: u32,
+    /// Metres climbed in ten seconds.
+    pub height: f32,
+    pub genome: Genome,
+}
+
+/// Returns the champions born since the last call.
+pub type News = Box<dyn FnMut() -> Vec<Champion> + Send + Sync>;
+
 /// What to show in the window.
 pub struct Show {
-    /// Generation and genome of each lizard. Must not be empty.
-    pub lizards: Vec<(u32, Genome)>,
+    /// From the oldest to the latest. Must not be empty.
+    pub champions: Vec<Champion>,
     /// Index of the first one to show.
     pub start: usize,
     /// Whether to show bones and muscles.
     pub xray: bool,
+    /// Follow a run in progress, moving on to the latest champion after each climb.
+    pub news: Option<News>,
     /// Take a picture at this time of the climb, in seconds, then exit.
     pub screenshot: Option<(PathBuf, f32)>,
 }
@@ -44,9 +62,10 @@ pub struct Show {
 /// Opens the window. Returns once it is closed.
 pub fn watch(show: Show) {
     let mut stage = Stage {
-        creature: Creature::new(&show.lizards[show.start].1),
-        lizards: show.lizards,
+        creature: Creature::new(&show.champions[show.start].genome),
+        champions: show.champions,
         current: show.start,
+        previous: None,
         xray: show.xray,
         paused: false,
         speed: NORMAL_SPEED,
@@ -58,7 +77,7 @@ pub fn watch(show: Show) {
         Window { title: "evosim".into(), resolution: (1280.0_f32, 720.0_f32).into(), ..default() };
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
-        .add_systems(Startup, (scenery::spawn, spawn_stage));
+        .add_systems(Startup, (load_font, (scenery::spawn, spawn_stage)).chain());
 
     if let Some((path, seconds)) = show.screenshot {
         while stage.creature.time() < seconds && !stage.creature.is_finished() {
@@ -66,19 +85,26 @@ pub fn watch(show: Show) {
         }
         stage.paused = true;
         app.insert_resource(Picture { path, frame: 0 }).add_systems(Update, take_picture);
-    } else {
-        app.add_systems(Startup, spawn_help);
+    }
+    if let Some(news) = show.news {
+        app.insert_resource(Feed { news, timer: Timer::from_seconds(1.0, TimerMode::Repeating) })
+            .add_systems(Update, read_news.before(live));
     }
 
     app.insert_resource(stage)
-        .add_systems(Update, (read_keys, live, draw_lizard, follow_lizard, update_texts).chain())
+        .add_systems(
+            Update,
+            (read_keys, live, draw_lizard, follow_lizard, draw_curve, update_texts).chain(),
+        )
         .run();
 }
 
 #[derive(Resource)]
 struct Stage {
-    lizards: Vec<(u32, Genome)>,
+    champions: Vec<Champion>,
     current: usize,
+    /// The one shown before, to compare with.
+    previous: Option<usize>,
     creature: Creature,
     xray: bool,
     paused: bool,
@@ -91,91 +117,98 @@ struct Stage {
 
 impl Stage {
     fn show(&mut self, index: usize) {
+        if index != self.current {
+            self.previous = Some(self.current);
+        }
         self.current = index;
-        self.creature = Creature::new(&self.lizards[index].1);
+        self.creature = Creature::new(&self.champions[index].genome);
         self.pending = 0.0;
         self.ended_for = 0.0;
     }
+}
+
+#[derive(Resource)]
+struct Feed {
+    news: News,
+    timer: Timer,
+}
+
+fn read_news(time: Res<Time>, mut feed: ResMut<Feed>, mut stage: ResMut<Stage>) {
+    if feed.timer.tick(time.delta()).just_finished() {
+        stage.champions.extend((feed.news)());
+    }
+}
+
+#[derive(Resource)]
+struct Geist(Handle<Font>);
+
+fn load_font(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+    let bytes = include_bytes!("../font/Geist-Medium.ttf").to_vec();
+    let font = Font::try_from_bytes(bytes).expect("the built-in font is valid");
+    commands.insert_resource(Geist(fonts.add(font)));
 }
 
 #[derive(Component)]
 struct LizardMesh;
 
 #[derive(Component)]
-struct HeightTag;
+struct CurveMesh;
 
 #[derive(Component)]
-enum Panel {
-    Body,
-    Run,
+enum Label {
+    Generation,
+    Height,
+    /// How much better or worse than the champion shown before.
+    Change,
 }
 
 fn spawn_stage(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    font: Res<Geist>,
 ) {
+    let material = materials.add(ColorMaterial { alpha_mode: AlphaMode2d::Blend, ..default() });
+    // Their shapes change all the time, so Bevy cannot know when they are off screen.
+    let mut moving_mesh = || {
+        let mesh = meshes.add(Painter::default().into_mesh());
+        (Mesh2d(mesh), MeshMaterial2d(material.clone()), NoFrustumCulling)
+    };
+    commands.spawn((LizardMesh, moving_mesh()));
+
     let projection = OrthographicProjection {
         scaling_mode: ScalingMode::FixedVertical { viewport_height: VIEW_HEIGHT },
         ..OrthographicProjection::default_2d()
     };
-    commands.spawn((Camera2d, projection));
-
-    let material = ColorMaterial { alpha_mode: AlphaMode2d::Blend, ..default() };
-    commands.spawn((
-        LizardMesh,
-        Mesh2d(meshes.add(Painter::default().into_mesh())),
-        MeshMaterial2d(materials.add(material)),
-        // Its shape changes all the time, so Bevy cannot know when it is off screen.
-        NoFrustumCulling,
-    ));
-    commands.spawn((
-        HeightTag,
-        Text2d::default(),
-        TextFont { font_size: 44.0, ..default() },
-        Anchor::Center,
-        Transform::from_scale(Vec3::splat(0.0065)),
+    commands.spawn((Camera2d, projection)).with_child((
+        CurveMesh,
+        moving_mesh(),
+        Transform::from_xyz(0.0, 0.0, 10.0),
     ));
 
-    let corner = Node { position_type: PositionType::Absolute, top: Val::Px(18.0), ..default() };
-    let left = Node { left: Val::Px(20.0), ..corner.clone() };
-    let right = Node { right: Val::Px(20.0), ..corner };
-    for (panel, node, justify) in
-        [(Panel::Body, left, JustifyText::Left), (Panel::Run, right, JustifyText::Right)]
-    {
-        commands.spawn(sign(node)).with_child((
-            panel,
-            Text::default(),
-            TextFont { font_size: 20.0, ..default() },
-            TextLayout::new_with_justify(justify),
-        ));
-    }
-}
-
-/// A dark rounded box for some text.
-fn sign(node: Node) -> impl Bundle {
-    (
-        Node { padding: UiRect::axes(Val::Px(14.0), Val::Px(10.0)), ..node },
-        BackgroundColor(rgb(0x1e2a22).with_alpha(0.72)),
-        BorderRadius::all(Val::Px(8.0)),
-    )
-}
-
-fn spawn_help(mut commands: Commands) {
-    let node = Node {
+    let corner = Node {
         position_type: PositionType::Absolute,
-        bottom: Val::Px(14.0),
-        left: Val::Px(20.0),
+        top: Val::Px(28.0),
+        left: Val::Px(MARGIN),
+        flex_direction: FlexDirection::Column,
         ..default()
     };
-    commands.spawn(sign(node)).with_child((
-        Text::new("Left/Right: generation   Up/Down: speed   X: x-ray   Space: pause   R: restart"),
-        TextFont { font_size: 15.0, ..default() },
-    ));
+    commands.spawn(corner).with_children(|corner| {
+        for (label, size) in
+            [(Label::Generation, 20.0), (Label::Height, 64.0), (Label::Change, 20.0)]
+        {
+            corner.spawn((
+                label,
+                Text::default(),
+                TextFont { font: font.0.clone(), font_size: size, ..default() },
+                TextColor(rgb(INK)),
+            ));
+        }
+    });
 }
 
 fn read_keys(keys: Res<ButtonInput<KeyCode>>, mut stage: ResMut<Stage>) {
-    let last = stage.lizards.len() - 1;
+    let last = stage.champions.len() - 1;
     if keys.just_pressed(KeyCode::ArrowRight) && stage.current < last {
         let next = stage.current + 1;
         stage.show(next);
@@ -202,15 +235,15 @@ fn read_keys(keys: Res<ButtonInput<KeyCode>>, mut stage: ResMut<Stage>) {
     }
 }
 
-fn live(time: Res<Time>, mut stage: ResMut<Stage>) {
+fn live(time: Res<Time>, feed: Option<Res<Feed>>, mut stage: ResMut<Stage>) {
     if stage.paused {
         return;
     }
     if stage.creature.is_finished() {
         stage.ended_for += time.delta_secs();
         if stage.ended_for > PAUSE_AT_THE_END {
-            let current = stage.current;
-            stage.show(current);
+            let next = if feed.is_some() { stage.champions.len() - 1 } else { stage.current };
+            stage.show(next);
         }
         return;
     }
@@ -225,25 +258,42 @@ fn live(time: Res<Time>, mut stage: ResMut<Stage>) {
 fn draw_lizard(
     stage: Res<Stage>,
     mesh: Single<&Mesh2d, With<LizardMesh>>,
-    tag: Single<(&mut Transform, &mut Text2d), With<HeightTag>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let creature = &stage.creature;
     let mut painter = Painter::default();
-    lizard::draw(&mut painter, creature, stage.xray);
+    lizard::draw(&mut painter, &stage.creature, stage.xray);
+    meshes.insert(&mesh.0, painter.into_mesh());
+}
 
-    // The height, in a small sign pointing at the lizard.
-    let center = Vec2::new(creature.position(PELVIS).x - 2.1, creature.height());
-    let half = Vec2::new(0.58, 0.2);
-    let color = rgb(0x1e2a22).with_alpha(0.85);
-    painter.rect(center - half, center + half, color);
-    let edge = center + Vec2::X * half.x;
-    painter.triangle([edge - Vec2::Y * 0.1, edge + Vec2::X * 0.13, edge + Vec2::Y * 0.1], color);
+/// The climb of every generation so far, under the labels.
+fn draw_curve(
+    stage: Res<Stage>,
+    window: Single<&Window>,
+    projection: Single<&OrthographicProjection, With<Camera2d>>,
+    mesh: Single<&Mesh2d, With<CurveMesh>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    /// In pixels, like the labels.
+    const PLACE: Rect = Rect { min: Vec2::new(MARGIN, 186.0), max: Vec2::new(280.0, 246.0) };
+    const POINTS: usize = 120;
 
-    let (mut transform, mut text) = tag.into_inner();
-    transform.translation = center.extend(1.0);
-    text.0 = format!("{:.1} m", creature.height());
+    let champions = &stage.champions;
+    let last = champions.len() - 1;
+    let highest = champions.iter().map(|c| c.height).fold(1.0, f32::max);
+    let pixel = VIEW_HEIGHT / window.height();
+    let corner = Vec2::new(projection.area.min.x, projection.area.max.y);
+    let at = |index: usize| {
+        let x = PLACE.min.x + PLACE.width() * index as f32 / last.max(1) as f32;
+        let y = PLACE.max.y - PLACE.height() * champions[index].height.max(0.0) / highest;
+        corner + Vec2::new(x, -y) * pixel
+    };
 
+    let steps = last.clamp(1, POINTS);
+    let line: Vec<(Vec2, f32)> =
+        (0..=steps).map(|i| (at(last * i / steps), 1.25 * pixel)).collect();
+    let mut painter = Painter::default();
+    painter.ribbon(&line, rgb(INK), rgb(INK));
+    painter.circle(at(stage.current), 5.0 * pixel, rgb(INK));
     meshes.insert(&mesh.0, painter.into_mesh());
 }
 
@@ -268,25 +318,17 @@ fn follow_lizard(
     }
 }
 
-fn update_texts(stage: Res<Stage>, mut panels: Query<(&Panel, &mut Text)>) {
-    let creature = &stage.creature;
-    let phenotype = creature.phenotype();
-    for (panel, mut text) in &mut panels {
-        text.0 = match panel {
-            Panel::Body => format!(
-                "cycle   {:.2} s\nenergy  {:.0}\nmuscle  {:.1}",
-                phenotype.period,
-                creature.evaluation().energy,
-                phenotype.muscle_mass(),
-            ),
-            Panel::Run => {
-                let speed = SPEEDS[stage.speed];
-                let speed = if speed == 1.0 { String::new() } else { format!("  x{speed}") };
-                format!(
-                    "Generation {}\n{:.1} s{speed}",
-                    stage.lizards[stage.current].0,
-                    creature.time()
-                )
+fn update_texts(stage: Res<Stage>, mut labels: Query<(&Label, &mut Text, &mut TextColor)>) {
+    let champion = &stage.champions[stage.current];
+    for (label, mut text, mut color) in &mut labels {
+        text.0 = match label {
+            Label::Generation => format!("Generation {}", champion.generation),
+            Label::Height => format!("{:.1} m", stage.creature.height()),
+            Label::Change => {
+                let Some(previous) = stage.previous.map(|i| &stage.champions[i]) else { continue };
+                let change = champion.height - previous.height;
+                color.0 = rgb(if change < -0.05 { WORSE } else { INK });
+                format!("{change:+.1} m vs {}", previous.generation)
             }
         };
     }

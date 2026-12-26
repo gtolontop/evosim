@@ -21,7 +21,7 @@ pub struct Champion {
 
 impl Champion {
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        let path = dir.join(format!("gen_{:04}.json", self.generation));
+        let path = path(dir, self.generation);
         let json = serde_json::to_string(self).expect("champions always fit in JSON");
         fs::write(&path, json).map_err(|e| format!("could not write {}: {e}", path.display()))
     }
@@ -56,6 +56,17 @@ impl Champion {
             println!("{:<11} {:>4.0} %  {bar}", muscle.name(), strength * 100.0);
         }
     }
+}
+
+fn path(dir: &Path, generation: u32) -> PathBuf {
+    dir.join(format!("gen_{generation:04}.json"))
+}
+
+/// Loads the champions saved so far, starting from this generation. One that is
+/// still being written is left for the next call.
+#[cfg(feature = "renderer")]
+pub fn load_from(dir: &Path, generation: u32) -> Vec<Champion> {
+    (generation..).map_while(|g| Champion::load(&path(dir, g)).ok()).collect()
 }
 
 /// Makes sure `dir` exists and holds no champion from another run.
