@@ -1,226 +1,145 @@
-//! # evosim CLI
-//!
-//! Entry point for the **evosim** evolutionary creature simulator.
-//!
-//! Dispatches to one of three subcommands:
-//! - `run`     — headless evolution loop
-//! - `init`    — write a default `config.toml`
-//! - `inspect` — display saved champion genomes
+//! The `evosim` command: evolve lizards, then look at them.
 
-mod champions;
-mod cli;
+mod champion;
 mod config;
-mod inspect;
-mod stats;
+mod evolution;
 
-use std::time::Instant;
+use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use clap::Parser;
-use evosim_core::{Creature, CreatureFactory, Muscle, Particle};
-use evosim_genetics::{next_generation, next_generation_asexual, Genome};
-use rand::SeedableRng;
-use rand::rngs::StdRng;
-use rayon::prelude::*;
+use clap::{Parser, Subcommand};
 
-use champions::save_champion;
-use cli::{Cli, Command};
-use config::load_or_create;
-use stats::GenerationStats;
+use champion::Champion;
+use config::Config;
 
-fn main() {
-    let cli = Cli::parse();
-    match cli.command {
-        Command::Run { config, generations, population, seed, output } => {
-            cmd_run(config, generations, population, seed, output);
+#[derive(Parser)]
+#[command(name = "evosim", version, about = "Evolve lizards that learn to climb")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Evolve a population and save the best lizard of each generation.
+    Run {
+        /// Settings to use. Without it, the defaults apply.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+        #[arg(short, long)]
+        generations: Option<u32>,
+        #[arg(short, long)]
+        population: Option<usize>,
+        /// The same seed always gives the same evolution.
+        #[arg(short, long)]
+        seed: Option<u64>,
+        /// Where to save the champions.
+        #[arg(short, long, default_value = "champions")]
+        output: PathBuf,
+        /// Replace the champions already saved there.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Write the default settings to a file.
+    Init {
+        #[arg(short, long, default_value = "config.toml")]
+        output: PathBuf,
+    },
+    /// Print the progress of a saved run.
+    Inspect {
+        #[arg(short, long, default_value = "champions")]
+        dir: PathBuf,
+        /// Show the body of the best lizard instead of every generation.
+        #[arg(long)]
+        best: bool,
+    },
+    /// Watch the champions climb.
+    #[cfg(feature = "renderer")]
+    Watch {
+        #[arg(short, long, default_value = "champions")]
+        dir: PathBuf,
+        /// Generation to start with, instead of the best one.
+        #[arg(short, long)]
+        generation: Option<u32>,
+        /// Show the bones and muscles.
+        #[arg(short, long)]
+        xray: bool,
+        /// Save a picture to this PNG file, then exit.
+        #[arg(long)]
+        screenshot: Option<PathBuf>,
+        /// Moment of the climb to take the picture, in seconds.
+        #[arg(long, default_value_t = 5.0, requires = "screenshot")]
+        at: f32,
+    },
+}
+
+fn main() -> ExitCode {
+    match execute(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(command: Command) -> Result<(), Box<dyn Error>> {
+    match command {
+        Command::Run { config, generations, population, seed, output, overwrite } => {
+            let mut config =
+                config.map_or_else(|| Ok(Config::default()), |path| Config::load(&path))?;
+            config.generations = generations.unwrap_or(config.generations);
+            config.population = population.unwrap_or(config.population);
+            config.seed = seed.unwrap_or(config.seed);
+            config.validate()?;
+            champion::prepare_dir(&output, overwrite)?;
+            evolution::run(&config, |champion| champion.save(&output))?;
+            let dir = output.display();
+            println!("\nChampions saved. To see them: evosim watch --dir {dir}");
         }
         Command::Init { output } => {
-            cmd_init(output);
+            Config::write_default(&output)?;
+            println!("Default settings written to {}", output.display());
         }
         Command::Inspect { dir, best } => {
-            cmd_inspect(dir, best);
-        }
-        Command::Watch { dir, generation } => {
-            cmd_watch(dir, generation);
-        }
-    }
-}
-
-// ── Subcommand implementations ───────────────────────────────────────────────
-
-/// Runs the headless evolution loop.
-fn cmd_run(
-    config_path: String,
-    generations: Option<usize>,
-    population: Option<usize>,
-    seed: Option<u64>,
-    output: String,
-) {
-    let mut cfg = load_or_create(&config_path);
-    cfg.apply_overrides(generations, population, seed);
-
-    let genome_len = cfg.genetics.genome_len;
-
-    println!("evosim v{}", env!("CARGO_PKG_VERSION"));
-    println!(
-        "pop={} gens={} steps={} dt={:.4} seed={}",
-        cfg.population_size, cfg.generations, cfg.sim_steps, cfg.dt, cfg.seed
-    );
-
-    let mut rng = StdRng::seed_from_u64(cfg.seed);
-
-    let mut population: Vec<Genome> = (0..cfg.population_size)
-        .map(|_| Genome::random(genome_len, &mut rng))
-        .collect();
-
-    let mut baseline_best = f32::NEG_INFINITY;
-
-    for gen in 0..cfg.generations {
-        let t_start = Instant::now();
-
-        // (a) Build creatures in parallel; failed genomes become dummies.
-        let build_results: Vec<Option<Creature>> = population
-            .par_iter()
-            .map(|genome| CreatureFactory::build(genome).ok())
-            .collect();
-
-        let build_errors = build_results.iter().filter(|r| r.is_none()).count();
-        if build_errors > 0 {
-            eprintln!("warning: gen {gen}: {build_errors} genome(s) failed to build");
-        }
-
-        // (b) Run ALL sim_steps per creature in a single rayon dispatch.
-        //     Each creature runs its full evaluation independently — no sync barriers.
-        let dt = cfg.dt;
-        let steps = cfg.sim_steps;
-        let mut creatures: Vec<Creature> = build_results
-            .into_iter()
-            .map(|opt| opt.unwrap_or_else(make_dummy))
-            .collect();
-
-        creatures.par_iter_mut().for_each(|creature| {
-            for _ in 0..steps {
-                creature.step(dt);
-            }
-        });
-
-        // (c) Collect fitnesses; dummies already have NEG_INFINITY.
-        let fitnesses: Vec<f32> = creatures.iter().map(|c| c.fitness).collect();
-
-        let elapsed_ms = t_start.elapsed().as_millis() as u64;
-
-        // (d) Stats.
-        let stats = GenerationStats::compute(gen as u32, &fitnesses, elapsed_ms);
-        stats.print();
-
-        if gen == 0 {
-            baseline_best = stats.best_fitness;
-        }
-        if gen > 0 && gen % 50 == 0 {
-            stats.print_milestone(baseline_best);
-        }
-
-        // (e) Save champion.
-        if let Some(idx) = best_index(&fitnesses) {
-            save_champion(&population[idx], gen as u32, fitnesses[idx], &output);
-        }
-
-        // (f) Next generation.
-        population = if cfg.genetics.selection_mode == "asexual_top50" {
-            next_generation_asexual(
-                &population,
-                &fitnesses,
-                cfg.population_size,
-                cfg.genetics.mutation_rate,
-                cfg.genetics.mutation_strength,
-                cfg.genetics.elitism,
-                &mut rng,
-            )
-        } else {
-            next_generation(
-                &population,
-                &fitnesses,
-                cfg.population_size,
-                cfg.genetics.mutation_rate,
-                cfg.genetics.mutation_strength,
-                cfg.genetics.elitism,
-                &mut rng,
-            )
-        };
-    }
-
-    println!("Evolution complete.");
-}
-
-/// Writes a default config file and exits.
-fn cmd_init(output: String) {
-    config::write_default(&output);
-}
-
-/// Loads and displays champion records from a previous run.
-fn cmd_inspect(dir: String, best: bool) {
-    let records = inspect::load_champions(&dir);
-    if records.is_empty() {
-        println!("No champion files found in '{dir}'.");
-        return;
-    }
-    if best {
-        inspect::print_best(&records);
-    } else {
-        inspect::print_summary(&records);
-    }
-}
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-/// Returns the index of the highest fitness value, or `None` if empty.
-fn best_index(fitnesses: &[f32]) -> Option<usize> {
-    fitnesses
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(i, _)| i)
-}
-
-/// Opens the Bevy renderer with a saved champion.
-///
-/// Picks the champion with the highest fitness unless `--generation` is given.
-/// Prints a helpful error and exits if no champions are found.
-fn cmd_watch(dir: String, generation: Option<u32>) {
-    let records = inspect::load_champions(&dir);
-    if records.is_empty() {
-        eprintln!("No champions found. Run `evosim run` first.");
-        return;
-    }
-
-    let record = if let Some(gen) = generation {
-        match records.iter().find(|r| r.generation == gen) {
-            Some(r) => r,
-            None => {
-                let available: Vec<u32> = records.iter().map(|r| r.generation).collect();
-                eprintln!(
-                    "No champion saved for generation {gen}. Available generations: {available:?}"
-                );
-                return;
+            let champions = champion::load_all(&dir)?;
+            if best {
+                champions[best_index(&champions)].print_body();
+            } else {
+                champion::print_table(&champions);
             }
         }
-    } else {
-        records
-            .iter()
-            .max_by(|a, b| a.fitness.partial_cmp(&b.fitness).unwrap_or(std::cmp::Ordering::Equal))
-            .expect("records is non-empty")
-    };
-
-    let genome = Genome::new(record.genes.clone());
-    evosim_renderer::run_renderer(&genome, record.generation, record.fitness);
+        #[cfg(feature = "renderer")]
+        Command::Watch { dir, generation, xray, screenshot, at } => {
+            let champions = champion::load_all(&dir)?;
+            let start = match generation {
+                Some(wanted) => champions
+                    .iter()
+                    .position(|c| c.generation == wanted)
+                    .ok_or_else(|| format!("generation {wanted} is not in {}", dir.display()))?,
+                None => best_index(&champions),
+            };
+            evosim_renderer::watch(evosim_renderer::Show {
+                lizards: champions.into_iter().map(|c| (c.generation, c.genome)).collect(),
+                start,
+                xray,
+                screenshot: screenshot.map(|path| (path, at)),
+            });
+        }
+    }
+    Ok(())
 }
 
-/// Creates a minimal two-particle creature with `fitness = NEG_INFINITY` as
-/// a placeholder for a genome that failed to build.
-fn make_dummy() -> Creature {
-    let mut c = Creature::new(
-        vec![Particle::new(0.0, 1.0, 1.0), Particle::new(1.0, 1.0, 1.0)],
-        vec![Muscle::bone(0, 1, 1.0)],
-    );
-    c.fitness = f32::NEG_INFINITY;
-    c
+fn best_index(champions: &[Champion]) -> usize {
+    let fitnesses: Vec<f32> = champions.iter().map(|c| c.fitness).collect();
+    evosim_genetics::rank(&fitnesses)[0]
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn command_line_is_valid() {
+        super::Cli::command().debug_assert();
+    }
 }

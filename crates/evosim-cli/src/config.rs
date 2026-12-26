@@ -1,111 +1,76 @@
-//! Simulation configuration loaded from `config.toml`.
+//! Settings of a run, read from a TOML file.
 
-use serde::{Deserialize, Serialize};
+use std::{fs, io::Write, path::Path};
 
-use evosim_genetics::GeneticsConfig;
+use evosim_genetics::MutationConfig;
+use serde::Deserialize;
 
-/// Top-level configuration for a headless evolution run.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SimConfig {
-    /// Number of creatures in each generation.
-    pub population_size: usize,
-    /// Total number of generations to evolve.
-    pub generations: usize,
-    /// Physics steps simulated per creature per generation.
-    pub sim_steps: usize,
-    /// Fixed physics time-step in seconds.
-    pub dt: f32,
-    /// Genetic algorithm hyperparameters.
-    pub genetics: GeneticsConfig,
-    /// RNG seed for fully reproducible runs.
+const DEFAULT_FILE: &str = include_str!("default_config.toml");
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub population: usize,
+    pub generations: u32,
     pub seed: u64,
+    pub mutation: MutationConfig,
 }
 
-impl SimConfig {
-    /// Applies CLI flag overrides on top of the loaded config values.
-    ///
-    /// Each argument is applied only when `Some`; `None` leaves the existing
-    /// config value unchanged. When `population` is overridden the internal
-    /// [`GeneticsConfig::population_size`] is kept in sync automatically.
-    pub fn apply_overrides(
-        &mut self,
-        generations: Option<usize>,
-        population: Option<usize>,
-        seed: Option<u64>,
-    ) {
-        if let Some(g) = generations {
-            self.generations = g;
-        }
-        if let Some(p) = population {
-            self.population_size = p;
-            self.genetics.population_size = p;
-        }
-        if let Some(s) = seed {
-            self.seed = s;
-        }
-    }
-}
-
-impl Default for SimConfig {
+impl Default for Config {
     fn default() -> Self {
-        Self {
-            population_size: 1000,
-            generations: 500,
-            sim_steps: 600,
-            dt: 0.016,
-            genetics: GeneticsConfig {
-                population_size: 1000,
-                genome_len: 52,
-                mutation_rate: 0.15,
-                mutation_strength: 0.3,
-                elitism: 10,
-                tournament_k: 5,
-                selection_mode: "asexual_top50".to_string(),
-            },
-            seed: 42,
-        }
+        Self { population: 1000, generations: 200, seed: 1, mutation: MutationConfig::default() }
     }
 }
 
-/// Writes the default [`SimConfig`] as TOML to `path`, overwriting any
-/// existing file.
-///
-/// Prints a confirmation or warning to stdout/stderr.
-pub fn write_default(path: &str) {
-    let default = SimConfig::default();
-    match toml::to_string_pretty(&default) {
-        Ok(toml_str) => match std::fs::write(path, toml_str) {
-            Ok(()) => println!("Wrote default config to '{path}'"),
-            Err(e) => eprintln!("error: could not write config to '{path}': {e}"),
-        },
-        Err(e) => eprintln!("error: could not serialise default config: {e}"),
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        toml::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))
+    }
+
+    /// Writes the default settings, but never over an existing file.
+    pub fn write_default(path: &Path) -> Result<(), String> {
+        fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(DEFAULT_FILE.as_bytes()))
+            .map_err(|e| format!("could not write {}: {e}", path.display()))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let MutationConfig { rate, strength, reset_rate } = self.mutation;
+        if self.population < 2 {
+            return Err("the population needs at least 2 lizards".into());
+        }
+        if !(0.0..=1.0).contains(&rate) || !(0.0..=1.0).contains(&reset_rate) {
+            return Err("mutation rates go from 0 to 1".into());
+        }
+        if !(0.0..=2.0).contains(&strength) {
+            return Err("mutation strength goes from 0 to 2".into());
+        }
+        Ok(())
     }
 }
 
-/// Loads a [`SimConfig`] from the given TOML file path.
-///
-/// If the file does not exist, writes the default config to that path and
-/// returns the default. Any IO or parse error falls back to the default and
-/// prints a warning to stderr.
-pub fn load_or_create(path: &str) -> SimConfig {
-    match std::fs::read_to_string(path) {
-        Ok(contents) => match toml::from_str(&contents) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                eprintln!("warning: failed to parse {path}: {e}; using defaults");
-                SimConfig::default()
-            }
-        },
-        Err(_) => {
-            let default = SimConfig::default();
-            let toml_str = toml::to_string_pretty(&default)
-                .unwrap_or_else(|_| String::new());
-            if let Err(e) = std::fs::write(path, &toml_str) {
-                eprintln!("warning: could not write default config to {path}: {e}");
-            } else {
-                println!("Created default config at {path}");
-            }
-            default
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_matches_the_defaults() {
+        assert_eq!(toml::from_str::<Config>(DEFAULT_FILE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn missing_settings_use_the_defaults() {
+        let config: Config = toml::from_str("population = 50\n[mutation]\nrate = 0.5").unwrap();
+        assert_eq!((config.population, config.generations), (50, 200));
+        assert_eq!((config.mutation.rate, config.mutation.strength), (0.5, 0.15));
+    }
+
+    #[test]
+    fn typos_and_nonsense_are_refused() {
+        assert!(toml::from_str::<Config>("populaton = 50").is_err());
+        let config = Config { population: 1, ..Default::default() };
+        assert!(config.validate().is_err());
     }
 }

@@ -1,0 +1,15 @@
+# Settings for `evosim run --config`. Anything left out keeps its default.
+
+# Lizards in each generation.
+population = 1000
+generations = 200
+# The same seed always gives the same evolution.
+seed = 1
+
+[mutation]
+# Chance for each gene to shift slightly.
+rate = 0.1
+# Typical size of that shift. Genes go from -1 to 1.
+strength = 0.15
+# Chance for each gene to be drawn again from scratch.
+reset_rate = 0.01

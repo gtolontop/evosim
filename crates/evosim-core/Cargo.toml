@@ -1,11 +1,14 @@
 [package]
 name = "evosim-core"
-version = "0.1.0"
-edition = "2021"
-description = "Core physics engine for the evosim evolution simulator"
-license = "MIT"
+description = "Physics of the evosim climbing lizards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
+evosim-genetics = { workspace = true }
 glam = { workspace = true }
-rayon = { workspace = true }
-evosim-genetics = { path = "../evosim-genetics" }
+
+[dev-dependencies]
+rand = { workspace = true }

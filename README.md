@@ -1,73 +1,94 @@
 # evosim
 
-An evolution simulator where soft-body creatures learn to walk through genetic algorithms and physics simulation, written in Rust.
+Lizards that learn to climb a tree, by natural selection alone. Written in Rust.
 
-## Project Structure
+![A lizard of generation 200 climbing the trunk](docs/climb.png)
 
-```
-evosim/
-├── Cargo.toml                  Workspace root
-├── README.md
-└── crates/
-    ├── evosim-core/            Pure physics engine (no graphics)
-    │   └── src/
-    │       ├── lib.rs          Re-exports all public types
-    │       ├── particle.rs     Point-mass particle (Verlet integration)
-    │       ├── muscle.rs       Spring connection between particles
-    │       ├── creature.rs     Soft-body creature (particles + muscles)
-    │       ├── world.rs        Top-level simulation state
-    │       └── constants.rs    Physics constants (gravity, damping, etc.)
-    │
-    ├── evosim-genetics/        Genome encoding, mutation & selection
-    │   └── src/
-    │       ├── lib.rs          Re-exports all public types
-    │       ├── genome.rs       Variable-length float genome
-    │       ├── mutation.rs     Per-gene mutation operators
-    │       └── selection.rs    Tournament selection
-    │
-    ├── evosim-renderer/        Optional Bevy-based visualizer
-    │   └── src/
-    │       └── lib.rs          Bevy plugin stub
-    │
-    └── evosim-cli/             Main binary — orchestrates everything
-        └── src/
-            └── main.rs         Entry point with TOML config loading
-```
+Nobody tells them how. A thousand random lizards get ten seconds each. The
+better half survives, each survivor has one slightly mutated child, and it
+starts again. The first ones mostly fall. After 200 generations, the best one
+climbs about 27 m.
 
-## Crate Dependency Graph
+| Generation | Best climb | Median climb |
+|-----------:|-----------:|-------------:|
+|          0 |      2.0 m |       -5.1 m |
+|         20 |      5.0 m |        3.6 m |
+|        100 |     14.2 m |       13.0 m |
+|        200 |     27.2 m |       25.6 m |
 
-```
-evosim-cli
-├── evosim-core
-├── evosim-genetics
-├── evosim-renderer
-│   └── evosim-core
-├── serde
-└── toml
+*Default settings, seed 1.*
 
-evosim-core        → glam, rayon
-evosim-genetics    → rand, rand_distr
-evosim-renderer    → bevy, evosim-core
-```
+## Try it
 
-## Building
+You need [Rust](https://rustup.rs). The first build takes a few minutes, because
+of the Bevy engine.
 
 ```bash
-cargo build
+cargo run --release -- run      # evolve 200 generations
+cargo run --release -- watch    # watch the best one climb
 ```
 
-To build without the renderer (faster compile times):
+In the window:
+
+| Key          | Action                             |
+|--------------|------------------------------------|
+| Left / Right | previous or next generation        |
+| Up / Down    | faster or slower                   |
+| X            | show the bones and muscles         |
+| Space        | pause                              |
+| R            | restart the climb                  |
+
+![The same lizard with its bones and muscles](docs/xray.png)
+
+Bones are cream, muscles are pink and turn red as they work. Yellow toes hold on
+to the bark.
+
+## Other commands
 
 ```bash
-cargo build -p evosim-core -p evosim-genetics
+evosim inspect                  # progress, generation by generation
+evosim inspect --best           # body of the best lizard
+evosim init                     # write config.toml, to change the settings
+evosim run --config config.toml --output other-run
+evosim watch --generation 20 --xray
+evosim watch --at 4 --screenshot lizard.png
 ```
 
-## Running
+`evosim` is the program built in `target/release`. Add
+`--no-default-features` to the build to leave out the window and Bevy.
 
-```bash
-cargo run -p evosim-cli
-```
+## How it works
+
+**The body.** Every lizard has the same skeleton: a spine, shoulders, hips and
+four jointed legs. Its 65 genes set the bone lengths, the strength of eight
+muscle groups, the speed of its internal clock, and four poses it goes through
+in a loop. A pose also says which feet hold on to the bark.
+
+**The physics.** Bones are rigid. Their velocities are corrected several times
+per step, *before* they can stretch, because an elastic arm cannot pull a body
+up. Muscles only apply torques between two bones, so a lizard that holds on to
+nothing can only fall.
+
+**The score.** Height reached, minus a price for the energy spent and the
+muscle carried. Between two lizards that climb as high, the thriftier one wins.
+
+The code is split in four crates:
+
+| Crate             | Role                                      |
+|-------------------|-------------------------------------------|
+| `evosim-core`     | body, muscles and physics, no graphics    |
+| `evosim-genetics` | genomes, mutations and selection          |
+| `evosim-renderer` | the jungle window, made with Bevy         |
+| `evosim-cli`      | the `evosim` command                      |
+
+`cargo test --release` runs the tests.
+
+## Credits
+
+Inspired by Code BH's video
+[J'ai codé l'évolution de créatures qui grimpent](https://www.youtube.com/watch?v=PiWgzThhF9M).
+The code and the drawings here are original.
 
 ## License
 
-MIT
+[MIT](LICENSE)

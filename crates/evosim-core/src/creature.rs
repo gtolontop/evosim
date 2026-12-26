@@ -1,293 +1,417 @@
+//! A living lizard: its body, its clock and its score.
+
 use glam::Vec2;
 
-use crate::constants::{
-    CONSTRAINT_ITERS, ENERGY_PENALTY, GRIP_DIST, IMPACT_PENALTY, MASS_PENALTY,
-    MUSCLE_MASS_PENALTY, SELF_COLLISION_RADIUS, START_HEIGHT, WALL_X,
+use evosim_genetics::Genome;
+
+use crate::{
+    body::{Muscle, CHEST, LIMBS, MUSCLE_GROUPS, PARTICLES, PELVIS, TAIL_SEGMENTS},
+    phenotype::{Phenotype, Pose, BEND_RANGE, POSES, ROOT_RANGE},
+    solver::{Bone, Joint, Point, Rod},
 };
-use crate::muscle::Muscle;
-use crate::particle::Particle;
 
-/// Number of keyframes in the movement cycle.
-pub const NUM_KEYFRAMES: usize = 4;
-/// Number of muscle groups (symmetric L/R).
-pub const NUM_MUSCLE_GROUPS: usize = 8;
+/// Length of one step, in seconds.
+pub const DT: f32 = 1.0 / 60.0;
+/// Each lizard has ten seconds to climb.
+pub const EVAL_STEPS: u32 = 600;
 
-/// A soft-body creature built from particles connected by muscles.
-///
-/// Control: an internal clock cycles through `NUM_KEYFRAMES` keyframes.
-/// Each keyframe specifies contraction ratios for `NUM_MUSCLE_GROUPS` muscle groups.
-/// Left and right sides are offset by `lr_offset` for alternating climbing movement.
+/// Lizards start at height 0, ten metres above the ground.
+pub const GROUND_Y: f32 = -10.0;
+/// Past the edge of the trunk there is nothing to hold on to.
+pub const TRUNK_HALF_WIDTH: f32 = 2.0;
+
+const SUBSTEPS: usize = 4;
+const ITERATIONS: usize = 6;
+const GRAVITY: f32 = -9.81;
+const AIR_DRAG: f32 = 0.3;
+/// Torque of a muscle at full strength.
+const MAX_TORQUE: f32 = 22.0;
+/// Fastest a joint can turn, in radians per second.
+const MAX_JOINT_SPEED: f32 = 14.0;
+const BONE_DENSITY: f32 = 0.35;
+const MUSCLE_DENSITY: f32 = 0.12;
+
+/// Metres of climb lost per unit of energy, and per unit of muscle.
+const ENERGY_COST: f32 = 0.002;
+const MUSCLE_COST: f32 = 0.03;
+/// Energy burnt per second by one unit of torque that moves nothing.
+const HOLDING_COST: f32 = 0.02;
+
+const TAIL_INERTIA: f32 = 0.75;
+const TAIL_STIFFNESS: f32 = 0.35;
+
+/// Bones of the trunk come first, then those of the limbs.
+const TRUNK_BONES: usize = 11;
+const BONES: usize = TRUNK_BONES + 8;
+
+/// What a lizard has achieved so far.
+#[derive(Debug, Clone, Copy)]
+pub struct Evaluation {
+    /// Climb, minus what it cost in energy and muscle.
+    pub fitness: f32,
+    /// Metres climbed. Negative after a fall.
+    pub height: f32,
+    pub energy: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Creature {
-    pub particles: Vec<Particle>,
-    pub muscles: Vec<Muscle>,
-    pub clock: f32,
-    pub clock_speed: f32,
-    pub fitness: f32,
-    pub total_energy_spent: f32,
-    pub max_height: f32,
-    /// `(particle_index, grip_phase_offset)` for each limb endpoint.
-    pub grip_phases: Vec<(usize, f32)>,
-    pub total_impact: f32,
-    /// Sum of all particle masses (bone + muscle contributions).
-    pub total_mass: f32,
-    /// Sum of all active muscle masses.
-    pub total_muscle_mass: f32,
-    /// 4 keyframes × 8 contraction ratios per muscle group.
-    pub keyframes: [[f32; NUM_MUSCLE_GROUPS]; NUM_KEYFRAMES],
-    /// Phase offset between left and right sides.
-    pub lr_offset: f32,
+    phenotype: Phenotype,
+    points: [Point; PARTICLES],
+    /// Weight of each particle, kept aside while a foot holds on.
+    inv_mass: [f32; PARTICLES],
+    bones: [Bone; BONES],
+    /// Last impulses along the bones and around the joints.
+    bone_impulses: [f32; BONES],
+    joint_impulses: [f32; 8],
+    /// Current and previous position of each tail joint.
+    tail: [[Vec2; 2]; TAIL_SEGMENTS],
+    holding: [bool; 4],
+    activation: [[f32; MUSCLE_GROUPS]; 2],
+    energy: f32,
+    steps: u32,
 }
 
 impl Creature {
-    pub fn new(particles: Vec<Particle>, muscles: Vec<Muscle>) -> Self {
-        let total_mass = particles.iter().map(|p| p.mass).sum();
-        let total_muscle_mass = muscles.iter().map(|m| m.muscle_mass()).sum();
+    /// Places a lizard on the trunk, already in its first pose.
+    pub fn new(genome: &Genome) -> Self {
+        let phenotype = Phenotype::from_genome(genome);
+        let pos = initial_positions(&phenotype);
+        let bones = connect(&pos);
+        let segment = phenotype.tail / TAIL_SEGMENTS as f32;
+        let tail = std::array::from_fn(|i| [pos[PELVIS] - Vec2::Y * segment * (i + 1) as f32; 2]);
+        let inv_mass = inverse_masses(&phenotype, &bones);
         Self {
-            particles,
-            muscles,
-            clock: 0.0,
-            clock_speed: 1.0,
-            fitness: 0.0,
-            total_energy_spent: 0.0,
-            total_impact: 0.0,
-            max_height: 0.0,
-            grip_phases: Vec::new(),
-            total_mass,
-            total_muscle_mass,
-            keyframes: [[0.0; NUM_MUSCLE_GROUPS]; NUM_KEYFRAMES],
-            lr_offset: 0.0,
+            phenotype,
+            points: std::array::from_fn(|i| Point {
+                pos: pos[i],
+                vel: Vec2::ZERO,
+                inv_mass: inv_mass[i],
+            }),
+            inv_mass,
+            bones,
+            bone_impulses: [0.0; BONES],
+            joint_impulses: [0.0; 8],
+            tail,
+            holding: [false; 4],
+            activation: [[0.0; MUSCLE_GROUPS]; 2],
+            energy: 0.0,
+            steps: 0,
         }
     }
 
-    /// Advances the creature by one simulation step.
-    pub fn step(&mut self, dt: f32) {
-        use std::f32::consts::TAU;
-
-        // 1. Clock
-        self.clock = (self.clock + self.clock_speed * dt * TAU) % TAU;
-
-        // 2. Keyframe interpolation → muscle contractions
-        self.update_muscle_contractions();
-
-        // 3. Verlet integration
-        for particle in &mut self.particles {
-            particle.integrate(dt);
+    /// Simulates a whole life and returns the score.
+    pub fn evaluate(genome: &Genome) -> Evaluation {
+        let mut creature = Self::new(genome);
+        while !creature.is_finished() {
+            creature.step();
         }
-
-        // 4. Constraint resolution
-        let mut step_energy = 0.0;
-        for _ in 0..CONSTRAINT_ITERS {
-            for muscle in &self.muscles {
-                step_energy += muscle.resolve(&mut self.particles);
-            }
-        }
-
-        // 4b. Self-collision
-        self.resolve_self_collisions();
-
-        // 5. Ground collision
-        for particle in &mut self.particles {
-            particle.resolve_ground();
-        }
-
-        // 6. Wall grips
-        self.update_grips();
-
-        // 7. Fitness
-        self.update_fitness(step_energy);
+        creature.evaluation()
     }
 
-    /// Interpolates keyframes and sets muscle contraction ratios.
-    fn update_muscle_contractions(&mut self) {
-        use std::f32::consts::TAU;
-
-        let quarter = TAU / NUM_KEYFRAMES as f32;
-
-        // Helper: sample the keyframe interpolation at a given phase
-        let sample = |phase: f32, keyframes: &[[f32; NUM_MUSCLE_GROUPS]; NUM_KEYFRAMES], group: usize| -> f32 {
-            let p = phase % TAU;
-            let segment = p / quarter;
-            let kf_a = segment.floor() as usize % NUM_KEYFRAMES;
-            let kf_b = (kf_a + 1) % NUM_KEYFRAMES;
-            let t = segment.fract();
-            keyframes[kf_a][group] + (keyframes[kf_b][group] - keyframes[kf_a][group]) * t
-        };
-
-        let clock = self.clock;
-        let lr_offset = self.lr_offset;
-
-        for muscle in &mut self.muscles {
-            if muscle.is_bone {
-                continue;
-            }
-            let group = muscle.group as usize;
-            if group >= NUM_MUSCLE_GROUPS {
-                continue;
-            }
-
-            // Determine if this is a right-side muscle (groups are symmetric,
-            // but right-side muscles are at indices 27–34 in the spring list,
-            // i.e. the second half of active muscles).
-            // We detect right-side by checking if group index is the same
-            // but the muscle is the "second" one for that group.
-            // Simpler: right-side muscles connect to even-numbered limb particles
-            // (shoulder_R=4, elbow_R=6, hand_R=8, hip_R=10, knee_R=12, foot_R=14).
-            let is_right = muscle.a == 0 && (muscle.b == 6)        // deltoid_R
-                || muscle.a == 1 && (muscle.b == 6)                // dorsal_R
-                || muscle.a == 4 && (muscle.b == 8)                // bicep_R
-                || muscle.a == 1 && (muscle.b == 8)                // tricep_R
-                || muscle.a == 1 && (muscle.b == 12)               // hip_flexor_R
-                || muscle.a == 2 && (muscle.b == 12)               // glute_R
-                || muscle.a == 10 && (muscle.b == 14)              // quad_R
-                || muscle.a == 2 && (muscle.b == 14);              // hamstring_R
-
-            let phase = if is_right { clock + lr_offset } else { clock };
-            let contraction = sample(phase, &self.keyframes, group);
-            muscle.set_contraction(contraction);
+    pub fn evaluation(&self) -> Evaluation {
+        let height = self.height();
+        let cost = self.energy * ENERGY_COST + self.phenotype.muscle_mass() * MUSCLE_COST;
+        let fitness = height - cost;
+        Evaluation {
+            // A simulation that blew up must never win.
+            fitness: if fitness.is_finite() { fitness } else { f32::NEG_INFINITY },
+            height,
+            energy: self.energy,
         }
     }
 
-    /// Mass-weighted centre of mass.
-    pub fn center_of_mass(&self) -> Vec2 {
-        let mut total_mass = 0.0_f32;
-        let mut weighted_sum = Vec2::ZERO;
-        for p in &self.particles {
-            weighted_sum += p.pos * p.mass;
-            total_mass += p.mass;
+    /// Advances the lizard by [`DT`].
+    pub fn step(&mut self) {
+        let turns = self.time() / self.phenotype.period;
+        let pose = self.phenotype.poses[(turns.fract() * POSES as f32) as usize % POSES];
+        self.update_grips(&pose);
+        self.activation = [[0.0; MUSCLE_GROUPS]; 2];
+        for _ in 0..SUBSTEPS {
+            self.substep(&pose, DT / SUBSTEPS as f32);
         }
-        if total_mass > 0.0 { weighted_sum / total_mass } else { Vec2::ZERO }
+        self.swing_tail();
+        self.steps += 1;
     }
 
-    /// Repulse non-connected particle pairs closer than SELF_COLLISION_RADIUS.
-    fn resolve_self_collisions(&mut self) {
-        let n = self.particles.len();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if self.particles[i].pinned && self.particles[j].pinned {
-                    continue;
-                }
-                let connected = self.muscles.iter().any(|m| {
-                    (m.a == i && m.b == j) || (m.a == j && m.b == i)
-                });
-                if connected {
-                    continue;
-                }
-
-                let delta = self.particles[j].pos - self.particles[i].pos;
-                let dist_sq = delta.length_squared();
-                let min_dist = SELF_COLLISION_RADIUS;
-                if dist_sq < min_dist * min_dist && dist_sq > 1e-8 {
-                    let dist = dist_sq.sqrt();
-                    let overlap = min_dist - dist;
-                    let dir = delta / dist;
-                    let mass_i = self.particles[i].mass;
-                    let mass_j = self.particles[j].mass;
-                    let total = mass_i + mass_j;
-                    if !self.particles[i].pinned {
-                        self.particles[i].pos -= dir * overlap * (mass_j / total);
-                    }
-                    if !self.particles[j].pinned {
-                        self.particles[j].pos += dir * overlap * (mass_i / total);
-                    }
-                }
+    fn update_grips(&mut self, pose: &Pose) {
+        for (l, limb) in LIMBS.iter().enumerate() {
+            let point = &mut self.points[limb.end];
+            let on_trunk = point.pos.x.abs() <= TRUNK_HALF_WIDTH && point.pos.y > GROUND_Y;
+            self.holding[l] = pose.grip[l] && on_trunk;
+            if self.holding[l] {
+                point.vel = Vec2::ZERO;
+                point.inv_mass = 0.0;
+            } else {
+                point.inv_mass = self.inv_mass[limb.end];
             }
         }
     }
 
-    /// Clock-based grip: each endpoint has its own phase offset.
-    fn update_grips(&mut self) {
-        for &(p_idx, phase) in &self.grip_phases {
-            let grip_signal = (self.clock + phase).sin() * 0.5 + 0.5;
-            let near_wall = self.particles[p_idx].pos.x <= WALL_X + GRIP_DIST;
-            let should_grip = near_wall && grip_signal > 0.5;
+    fn substep(&mut self, pose: &Pose, h: f32) {
+        for p in self.points.iter_mut().filter(|p| p.inv_mass > 0.0) {
+            p.vel.y += GRAVITY * h;
+            p.vel *= 1.0 - AIR_DRAG * h;
+        }
 
-            if should_grip && !self.particles[p_idx].pinned {
-                let vel = self.particles[p_idx].pos - self.particles[p_idx].prev_pos;
-                self.total_impact += vel.length_squared();
-                self.particles[p_idx].pos.x = WALL_X;
-                self.particles[p_idx].prev_pos = self.particles[p_idx].pos;
+        let mut joints: [Joint; 8] =
+            std::array::from_fn(|j| self.joint(j / 2, j % 2 == 0, pose, h));
+        let mut rods: [Rod; BONES] = std::array::from_fn(|i| {
+            Rod::new(&mut self.points, self.bones[i], self.bone_impulses[i], h)
+        });
+        for (joint, impulse) in joints.iter_mut().zip(self.joint_impulses) {
+            joint.resume(&mut self.points, impulse);
+        }
+        for _ in 0..ITERATIONS {
+            for joint in &mut joints {
+                joint.solve(&mut self.points, h);
             }
-            if !should_grip && self.particles[p_idx].pinned {
-                self.particles[p_idx].pos.x = WALL_X + GRIP_DIST + 0.02;
-                self.particles[p_idx].prev_pos = self.particles[p_idx].pos;
+            for rod in &mut rods {
+                rod.solve(&mut self.points);
             }
+            for p in &mut self.points {
+                p.vel.y = p.vel.y.max((GROUND_Y - p.pos.y) / h);
+            }
+        }
 
-            self.particles[p_idx].pinned = should_grip;
+        self.bone_impulses = rods.map(|rod| rod.impulse);
+        self.joint_impulses = joints.map(|joint| joint.motor);
+
+        for (j, joint) in joints.iter().enumerate() {
+            let limb = LIMBS[j / 2];
+            let torque = joint.motor / h;
+            let work = (torque * joint.velocity(&self.points)).abs();
+            self.energy += (work + torque.abs() * HOLDING_COST) * h;
+
+            let group = opposing_muscles(limb.is_arm, j % 2 == 0)[usize::from(torque < 0.0)];
+            let effort = torque.abs() / (MAX_TORQUE * self.phenotype.strength[group]);
+            self.activation[usize::from(limb.side > 0.0)][group] += effort / SUBSTEPS as f32;
+        }
+
+        for p in &mut self.points {
+            p.pos += p.vel * h;
+            if p.pos.y < GROUND_Y + 0.001 {
+                p.vel.x *= 0.8;
+            }
         }
     }
 
-    /// Fitness = Climb − K1·Energy − K2·Mass − K3·Impact − K4·MuscleMass
-    pub fn update_fitness(&mut self, energy_cost: f32) {
-        self.total_energy_spent += energy_cost;
-        let com = self.center_of_mass();
+    fn swing_tail(&mut self) {
+        let length = self.phenotype.tail / TAIL_SEGMENTS as f32;
+        let mut above = self.points[PELVIS].pos;
+        let mut along = (above - self.points[CHEST].pos).normalize_or(-Vec2::Y);
+        for joint in &mut self.tail {
+            let [now, before] = *joint;
+            let free = now + (now - before) * TAIL_INERTIA + Vec2::Y * GRAVITY * DT * DT;
+            // A little stiffness makes it bend in a curve instead of folding.
+            let bent = free.lerp(above + along * length, TAIL_STIFFNESS);
+            along = (bent - above).normalize_or(along);
+            let hung = above + along * length;
+            *joint = [Vec2::new(hung.x, hung.y.max(GROUND_Y)), now];
+            above = joint[0];
+        }
+    }
 
-        let grip_count = self.grip_phases.iter()
-            .filter(|&&(i, _)| self.particles[i].pinned)
-            .count();
-        let has_grip = grip_count > 0;
+    /// Prepares the shoulder or hip (`is_root`), or the elbow or knee, of limb `l`.
+    fn joint(&self, l: usize, is_root: bool, pose: &Pose, h: f32) -> Joint {
+        let limb = LIMBS[l];
+        let direction = |a: usize, b: usize| self.points[b].pos - self.points[a].pos;
+        let upper = direction(limb.root, limb.mid);
 
-        // Spine orientation check (particle 0 = neck, 2 = pelvis).
-        let upright = if self.particles.len() >= 3 {
-            self.particles[0].pos.y - self.particles[2].pos.y > 0.3
+        let (reference, bone, sign, angle, target, range) = if is_root {
+            // Straight out to the side of the body is zero.
+            let out = -direction(PELVIS, CHEST).perp() * limb.side;
+            let angle = out.angle_to(upper) * limb.side;
+            ([PELVIS, CHEST], [limb.root, limb.mid], limb.side, angle, pose.root[l], ROOT_RANGE)
         } else {
-            true
+            // Elbows bend towards the head, knees towards the tail.
+            let sign = if limb.is_arm { limb.side } else { -limb.side };
+            let angle = upper.angle_to(direction(limb.mid, limb.end)) * sign;
+            ([limb.root, limb.mid], [limb.mid, limb.end], sign, angle, pose.bend[l], BEND_RANGE)
         };
 
-        let min_grips = self.grip_phases.len().min(2);
-        if has_grip && upright && grip_count >= min_grips && com.y > self.max_height {
-            self.max_height = com.y;
-        }
-
-        let climbed = (self.max_height - START_HEIGHT).max(0.0);
-        self.fitness = climbed
-            - self.total_energy_spent * ENERGY_PENALTY
-            - self.total_mass * MASS_PENALTY
-            - self.total_impact * IMPACT_PENALTY
-            - self.total_muscle_mass * MUSCLE_MASS_PENALTY;
+        let [up, down] = opposing_muscles(limb.is_arm, is_root);
+        let torque = |group: usize| self.phenotype.strength[group] * MAX_TORQUE * h;
+        let mut joint = Joint::new(&self.points, reference, bone, sign);
+        joint.limits = [-torque(down), torque(up)];
+        joint.speed = ((target - angle) * 12.0).clamp(-MAX_JOINT_SPEED, MAX_JOINT_SPEED);
+        joint.room = [angle - range.start() + 0.1, range.end() + 0.1 - angle];
+        joint
     }
+
+    pub fn phenotype(&self) -> &Phenotype {
+        &self.phenotype
+    }
+
+    pub fn position(&self, particle: usize) -> Vec2 {
+        self.points[particle].pos
+    }
+
+    /// Joints of the tail, from the pelvis to the tip.
+    pub fn tail(&self) -> [Vec2; TAIL_SEGMENTS] {
+        self.tail.map(|[now, _]| now)
+    }
+
+    /// Whether each limb holds on to the bark, in [`LIMBS`] order.
+    pub fn holding(&self) -> [bool; 4] {
+        self.holding
+    }
+
+    /// How hard a muscle group works, from 0 to 1. Side 0 is the left.
+    pub fn activation(&self, side: usize, muscle: Muscle) -> f32 {
+        self.activation[side][muscle as usize].min(1.0)
+    }
+
+    pub fn time(&self) -> f32 {
+        self.steps as f32 * DT
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.steps >= EVAL_STEPS
+    }
+
+    /// Height of the middle of the back above the starting point.
+    pub fn height(&self) -> f32 {
+        (self.points[CHEST].pos.y + self.points[PELVIS].pos.y) * 0.5
+    }
+}
+
+fn initial_positions(p: &Phenotype) -> [Vec2; PARTICLES] {
+    let mut pos = [Vec2::ZERO; PARTICLES];
+    pos[CHEST] = Vec2::new(0.0, p.spine * 0.5);
+    pos[PELVIS] = -pos[CHEST];
+    for (l, limb) in LIMBS.iter().enumerate() {
+        let (centre, half_width, upper, lower, bend_sign) = if limb.is_arm {
+            (pos[CHEST], p.shoulder, p.upper_arm, p.forearm, 1.0)
+        } else {
+            (pos[PELVIS], p.hip, p.thigh, p.shin, -1.0)
+        };
+        let towards = |angle: f32| Vec2::new(angle.cos() * limb.side, angle.sin());
+        let (root, bend) = (p.poses[0].root[l], p.poses[0].bend[l]);
+        pos[limb.root] = centre + Vec2::new(half_width * limb.side, 0.0);
+        pos[limb.mid] = pos[limb.root] + towards(root) * upper;
+        pos[limb.end] = pos[limb.mid] + towards(root + bend * bend_sign) * lower;
+    }
+    pos
+}
+
+fn connect(pos: &[Vec2; PARTICLES]) -> [Bone; BONES] {
+    let [left_arm, right_arm, left_leg, right_leg] = LIMBS.map(|limb| limb.root);
+    let trunk: [(usize, usize); TRUNK_BONES] = [
+        (CHEST, PELVIS),
+        (CHEST, left_arm),
+        (CHEST, right_arm),
+        (PELVIS, left_leg),
+        (PELVIS, right_leg),
+        // Invisible braces that keep shoulders and hips square to the spine.
+        (left_arm, right_arm),
+        (left_arm, PELVIS),
+        (right_arm, PELVIS),
+        (left_leg, right_leg),
+        (left_leg, CHEST),
+        (right_leg, CHEST),
+    ];
+    std::array::from_fn(|i| {
+        let (a, b) = if i < TRUNK_BONES {
+            trunk[i]
+        } else {
+            let i = i - TRUNK_BONES;
+            let limb = LIMBS[i / 2];
+            if i % 2 == 0 {
+                (limb.root, limb.mid)
+            } else {
+                (limb.mid, limb.end)
+            }
+        };
+        Bone { a, b, length: pos[a].distance(pos[b]) }
+    })
+}
+
+/// Longer bones and bigger muscles weigh more.
+fn inverse_masses(p: &Phenotype, bones: &[Bone; BONES]) -> [f32; PARTICLES] {
+    let mut mass = [0.05_f32; PARTICLES];
+    for bone in bones[..5].iter().chain(&bones[TRUNK_BONES..]) {
+        mass[bone.a] += bone.length * BONE_DENSITY;
+        mass[bone.b] += bone.length * BONE_DENSITY;
+    }
+    for limb in LIMBS {
+        let first = if limb.is_arm { Muscle::Deltoid } else { Muscle::HipFlexor } as usize;
+        let muscle: f32 = p.strength[first..first + 4].iter().sum();
+        mass[limb.root] += muscle * MUSCLE_DENSITY * 0.7;
+        mass[limb.mid] += muscle * MUSCLE_DENSITY * 0.3;
+    }
+    mass.map(f32::recip)
+}
+
+/// The muscle groups that increase, then decrease, the angle of a joint.
+fn opposing_muscles(is_arm: bool, is_root: bool) -> [usize; 2] {
+    let [up, down] = match (is_arm, is_root) {
+        (true, true) => [Muscle::Deltoid, Muscle::Dorsal],
+        (true, false) => [Muscle::Biceps, Muscle::Triceps],
+        (false, true) => [Muscle::HipFlexor, Muscle::Glute],
+        (false, false) => [Muscle::Hamstring, Muscle::Quadriceps],
+    };
+    [up as usize, down as usize]
 }
 
 #[cfg(test)]
 mod tests {
+    use rand::{rngs::StdRng, SeedableRng};
+
     use super::*;
+    use crate::phenotype::GENOME_LEN;
+
+    fn random_genomes(count: usize) -> Vec<Genome> {
+        let mut rng = StdRng::seed_from_u64(7);
+        (0..count).map(|_| Genome::random(GENOME_LEN, &mut rng)).collect()
+    }
 
     #[test]
-    fn step_does_not_panic_on_minimal_creature() {
-        let particles = vec![
-            Particle::new(0.0, 1.0, 1.0),
-            Particle::new(1.0, 1.0, 1.0),
-        ];
-        let muscles = vec![Muscle::bone(0, 1, 1.0)];
-        let mut creature = Creature::new(particles, muscles);
-        for _ in 0..100 {
-            creature.step(1.0 / 60.0);
-        }
-        for p in &creature.particles {
-            assert!(p.pos.x.is_finite());
-            assert!(p.pos.y.is_finite());
+    fn bones_keep_their_length() {
+        for genome in random_genomes(60) {
+            let mut lizard = Creature::new(&genome);
+            while !lizard.is_finished() {
+                lizard.step();
+                for bone in &lizard.bones {
+                    let now = lizard.position(bone.a).distance(lizard.position(bone.b));
+                    let error = (now - bone.length).abs();
+                    assert!(error < 0.06, "bone {}-{} is off by {error}", bone.a, bone.b);
+                }
+            }
         }
     }
 
     #[test]
-    fn center_of_mass_is_correct() {
-        let particles = vec![
-            Particle::new(0.0, 0.0, 1.0),
-            Particle::new(4.0, 0.0, 1.0),
-        ];
-        let creature = Creature::new(particles, vec![]);
-        let com = creature.center_of_mass();
-        assert!((com.x - 2.0).abs() < 1e-5);
+    fn letting_go_means_falling() {
+        let lizard = Creature::evaluate(&Genome::new(vec![-0.1; GENOME_LEN]));
+        assert!(lizard.height < GROUND_Y + 1.0, "ended at {}", lizard.height);
     }
 
     #[test]
-    fn muscle_mass_tracked() {
-        let particles = vec![
-            Particle::new(0.0, 0.0, 1.0),
-            Particle::new(1.0, 0.0, 1.0),
-        ];
-        let muscles = vec![Muscle::muscle(0, 1, 1.0, 0.5, 0)];
-        let creature = Creature::new(particles, muscles);
-        assert!(creature.total_muscle_mass > 0.0);
+    fn muscles_cannot_move_a_body_in_mid_air() {
+        // Without a grip, the centre of mass falls the same way whatever the gait.
+        let fall = |angle_gene: f32| {
+            let mut genes = vec![-0.1; GENOME_LEN];
+            genes[16] = -1.0;
+            for pose in 1..POSES {
+                genes[17 + pose * 12..25 + pose * 12].fill(angle_gene);
+            }
+            let mut lizard = Creature::new(&Genome::new(genes));
+            for _ in 0..40 {
+                lizard.step();
+            }
+            let masses = lizard.inv_mass.map(f32::recip);
+            let weighted: f32 = lizard.points.iter().zip(masses).map(|(p, m)| p.pos.y * m).sum();
+            weighted / masses.iter().sum::<f32>()
+        };
+        assert!((fall(-0.9) - fall(0.9)).abs() < 0.02, "{} and {}", fall(-0.9), fall(0.9));
+    }
+
+    #[test]
+    fn a_life_is_reproducible() {
+        for genome in random_genomes(5) {
+            let lives = [Creature::evaluate(&genome), Creature::evaluate(&genome)];
+            assert_eq!(lives[0].fitness, lives[1].fitness);
+        }
     }
 }

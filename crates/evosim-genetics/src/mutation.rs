@@ -1,122 +1,67 @@
 use rand::Rng;
-use rand_distr::Normal;
+use rand_distr::{Distribution, Normal};
+use serde::Deserialize;
 
-use crate::genome::Genome;
+use crate::Genome;
 
-/// Per-gene probability of a macro-mutation (complete randomisation).
-const MACRO_MUTATION_RATE: f32 = 0.02;
-
-/// Produces a mutated copy of the given genome.
-///
-/// Each gene can be affected by:
-/// 1. **Macro-mutation** (2% chance): completely randomised to [-1, 1]
-/// 2. **Normal mutation** (`rate` chance): Gaussian noise added
-///
-/// Macro-mutations create occasional large jumps that can unlock entirely
-/// new body plans or movement strategies.
-pub fn mutate(genome: &Genome, rate: f32, strength: f32, rng: &mut impl Rng) -> Genome {
-    let normal = Normal::new(0.0, strength)
-        .expect("failed to create normal distribution for mutation");
-
-    let mutated_genes = genome
-        .genes()
-        .iter()
-        .map(|&gene| {
-            if rng.gen::<f32>() < MACRO_MUTATION_RATE {
-                rng.gen_range(-1.0_f32..=1.0)
-            } else if rng.gen::<f32>() < rate {
-                let noise: f32 = rng.sample(normal);
-                (gene + noise).clamp(-1.0, 1.0)
-            } else {
-                gene
-            }
-        })
-        .collect();
-
-    Genome::new(mutated_genes)
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MutationConfig {
+    /// Chance for each gene to shift slightly.
+    pub rate: f32,
+    /// Standard deviation of that shift. Genes go from -1 to 1.
+    pub strength: f32,
+    /// Chance for each gene to be drawn again from scratch: rare, large jumps.
+    pub reset_rate: f32,
 }
 
-/// Produces an offspring genome through uniform crossover.
-///
-/// Each gene of the offspring is randomly selected from either parent with
-/// equal probability.
-///
-/// # Arguments
-///
-/// * `a`   — The first parent genome.
-/// * `b`   — The second parent genome.
-/// * `rng` — The random number generator to use.
+impl Default for MutationConfig {
+    fn default() -> Self {
+        Self { rate: 0.1, strength: 0.15, reset_rate: 0.01 }
+    }
+}
+
+/// Returns a copy of `genome` with random changes.
 ///
 /// # Panics
 ///
-/// Panics if the two parent genomes have different lengths.
-///
-/// # Returns
-///
-/// A new [`Genome`] that is a blend of both parents.
-pub fn crossover(a: &Genome, b: &Genome, rng: &mut impl Rng) -> Genome {
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "parent genomes must have the same length for crossover"
-    );
-
-    let offspring_genes = a
-        .genes()
-        .iter()
-        .zip(b.genes().iter())
-        .map(|(&gene_a, &gene_b)| {
-            if rng.gen_bool(0.5) {
-                gene_a
-            } else {
-                gene_b
-            }
-        })
-        .collect();
-
-    Genome::new(offspring_genes)
+/// Panics if `config.strength` is not finite.
+pub fn mutate(genome: &Genome, config: &MutationConfig, rng: &mut impl Rng) -> Genome {
+    let shift = Normal::new(0.0, config.strength).expect("mutation strength must be finite");
+    let genes = genome.genes().iter().map(|&gene| {
+        let roll: f32 = rng.gen();
+        if roll < config.reset_rate {
+            rng.gen_range(-1.0..=1.0)
+        } else if roll < config.reset_rate + config.rate {
+            (gene + shift.sample(rng)).clamp(-1.0, 1.0)
+        } else {
+            gene
+        }
+    });
+    Genome::new(genes.collect())
 }
 
 #[cfg(test)]
 mod tests {
+    use rand::{rngs::StdRng, SeedableRng};
+
     use super::*;
-    use rand::SeedableRng;
-    use rand::rngs::StdRng;
 
     #[test]
-    fn test_mutate_with_rate_one_differs() {
-        let mut rng = StdRng::seed_from_u64(42);
-        let genome = Genome::random(10, &mut rng);
-        let mutated = mutate(&genome, 1.0, 0.1, &mut rng);
-
-        // With rate=1.0, every gene should be mutated, so genomes should differ
-        assert_ne!(genome.genes(), mutated.genes());
+    fn mutants_stay_close_and_in_range() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let parent = Genome::random(1000, &mut rng);
+        let child = mutate(&parent, &MutationConfig::default(), &mut rng);
+        let changed = parent.genes().iter().zip(child.genes()).filter(|(a, b)| a != b).count();
+        assert!((60..170).contains(&changed), "{changed} genes changed");
+        assert!(child.genes().iter().all(|g| (-1.0..=1.0).contains(g)));
     }
 
     #[test]
-    fn test_crossover_produces_blend() {
-        let mut rng = StdRng::seed_from_u64(42);
-        let parent_a = Genome::new(vec![1.0, 1.0, 1.0, 1.0]);
-        let parent_b = Genome::new(vec![-1.0, -1.0, -1.0, -1.0]);
-
-        let offspring = crossover(&parent_a, &parent_b, &mut rng);
-
-        // Each gene should come from one parent
-        for gene in offspring.genes() {
-            assert!(*gene == 1.0 || *gene == -1.0);
-        }
-    }
-
-    #[test]
-    fn test_crossover_length_mismatch_panics() {
-        let mut rng = StdRng::seed_from_u64(42);
-        let parent_a = Genome::new(vec![1.0, 1.0]);
-        let parent_b = Genome::new(vec![-1.0, -1.0, -1.0]);
-
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crossover(&parent_a, &parent_b, &mut rng);
-        }));
-
-        assert!(result.is_err());
+    fn zero_rates_make_a_clone() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let parent = Genome::random(50, &mut rng);
+        let config = MutationConfig { rate: 0.0, reset_rate: 0.0, ..Default::default() };
+        assert_eq!(parent, mutate(&parent, &config, &mut rng));
     }
 }

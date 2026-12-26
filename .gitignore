@@ -1,24 +1,7 @@
-# Rust
-target/
-Cargo.lock
-**/*.rs.bk
-*.pdb
+/target/
+/champions/
+/config.toml
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
 .DS_Store
-*.iml
-
-# OS
-Thumbs.db
-
-# Project specific
-*.log
-.env
-.env.local
-champions/
-config.toml
+.idea/
+.vscode/
