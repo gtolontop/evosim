@@ -5,7 +5,8 @@
 // See `Life` in gpu.rs for the layout of each lizard.
 @group(0) @binding(0) var<storage, read> lives: array<f32>;
 @group(0) @binding(1) var<storage, read_write> states: array<f32>;
-// Centre and radius of every patch, tree after tree.
+// Tree after tree: centre and radius of every patch, then starting point of
+// every branch.
 @group(0) @binding(2) var<storage, read> trees: array<vec4f>;
 // Height and energy.
 @group(0) @binding(3) var<storage, read_write> results: array<vec2f>;
@@ -34,6 +35,10 @@ var<private> max_speed: array<vec2f, 8>;
 var<private> motor: array<f32, 8>;
 var<private> stops: array<vec2f, 8>;
 
+// Steps left before the lizard can hold on again, and branches it is done with.
+var<private> stunned: f32;
+var<private> branches_gone: i32;
+
 var<private> pose_angle: array<f32, 8>;
 var<private> pose_grip: array<f32, 4>;
 
@@ -47,6 +52,10 @@ fn angle_between(a: vec2f, b: vec2f) -> f32 {
 
 fn patch_at(index: i32) -> vec4f {
     return trees[tree + u32(index)];
+}
+
+fn branch_at(index: i32, time: f32) -> vec2f {
+    return trees[tree + u32(PATCHES + index)].xy - vec2f(0.0, FALL_SPEED * time);
 }
 
 fn is_smooth(p: vec2f) -> bool {
@@ -92,6 +101,17 @@ fn set_pose(time: f32) {
     inputs[11] = f32(is_smooth(pos[7]));
     inputs[12] = f32(is_smooth(pos[12]));
     inputs[13] = f32(is_smooth(pos[13]));
+    for (var i = 0; i < BRANCHES; i++) {
+        let branch = branch_at(i, time);
+        if branch.y > pos[1].y {
+            let closeness = clamp(1.0 - (branch.y - chest.y) / SIGHT, 0.0, 1.0);
+            let aside = chest.x - branch.x;
+            let danger = closeness * max(1.0 - abs(aside) / DANGER_WIDTH, 0.0);
+            inputs[14] = select(danger, -danger, aside < 0.0);
+            inputs[15] = danger;
+            break;
+        }
+    }
 
     var hidden: array<f32, HIDDEN>;
     for (var h = 0u; h < HIDDEN; h++) {
@@ -121,16 +141,39 @@ fn set_pose(time: f32) {
     }
 }
 
+// Falling branches
+
+fn touches(p: vec2f, branch: vec2f) -> bool {
+    let away = abs(p - branch);
+    return away.x < BRANCH_REACH_X && away.y < BRANCH_REACH_Y;
+}
+
+fn meet_branches(time: f32) {
+    stunned = max(stunned - 1.0, 0.0);
+    let chest = pos[0];
+    let pelvis = pos[1];
+    let head = chest + (chest - pelvis) * 0.5;
+    for (var i = branches_gone; i < BRANCHES; i++) {
+        let branch = branch_at(i, time);
+        if touches(head, branch) || touches(chest, branch)
+            || touches((chest + pelvis) * 0.5, branch) || touches(pelvis, branch) {
+            stunned = STUN;
+            branches_gone = i + 1;
+            break;
+        }
+    }
+}
+
 // Grips
 
 fn is_torn(bone: u32, a: u32, b: u32) -> bool {
     return abs(distance(pos[a], pos[b]) - lives[life + LENGTHS + bone]) > TEARING;
 }
 
-fn hold(limb: u32, foot: u32, torn: bool) {
+fn hold(limb: u32, foot: u32, slips: bool) {
     let p = pos[foot];
     let on_trunk = abs(p.x) <= TRUNK_HALF_WIDTH && p.y > GROUND_Y;
-    if !torn && pose_grip[limb] > 0.0 && on_trunk && !is_smooth(p) {
+    if !slips && pose_grip[limb] > 0.0 && on_trunk && !is_smooth(p) {
         vel[foot] = vec2f(0.0);
         inv_mass[foot] = 0.0;
     } else {
@@ -141,10 +184,11 @@ fn hold(limb: u32, foot: u32, torn: bool) {
 fn update_grips() {
     var torn = false;
     //@ torn = is_torn({bone}, {a}, {b}) || torn;
-    hold(0u, 6u, torn);
-    hold(1u, 7u, torn);
-    hold(2u, 12u, torn);
-    hold(3u, 13u, torn);
+    let slips = torn || stunned > 0.0;
+    hold(0u, 6u, slips);
+    hold(1u, 7u, slips);
+    hold(2u, 12u, slips);
+    hold(3u, 13u, slips);
 }
 
 // Bones
@@ -289,12 +333,14 @@ fn climb(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     life = lizard * LIFE_LEN;
-    tree = u32(lives[life + TREE]) * u32(PATCHES);
+    tree = u32(lives[life + TREE]) * u32(PATCHES + BRANCHES);
     let state = lizard * STATE_LEN;
 
     var step = states[state + STEP];
     var highest = states[state + HIGHEST];
     energy = states[state + ENERGY];
+    stunned = states[state + STUNNED];
+    branches_gone = i32(states[state + BRANCHES_GONE]);
     var height = 0.0;
     if step >= EVAL_STEPS {
         return;
@@ -311,16 +357,22 @@ fn climb(@builtin(global_invocation_id) id: vec3u) {
         motor[i] = states[state + JOINT_IMPULSES + i];
     }
 
+    height = (pos[0].y + pos[1].y) * 0.5;
     for (var n = 0; n < STEPS_AT_ONCE; n++) {
         set_pose(step * DT);
-        update_grips();
+        meet_branches(step * DT);
         for (var s = 0; s < SUBSTEPS; s++) {
+            update_grips();
             substep();
         }
         step += 1.0;
+        let before = height;
         height = (pos[0].y + pos[1].y) * 0.5;
+        if height - before > TOP_SPEED * DT {
+            energy = DISQUALIFIED;
+        }
         highest = max(highest, height);
-        if height < highest - FATAL_FALL {
+        if height < highest - FATAL_FALL || energy >= DISQUALIFIED {
             step = EVAL_STEPS;
         }
         if step >= EVAL_STEPS {
@@ -332,6 +384,8 @@ fn climb(@builtin(global_invocation_id) id: vec3u) {
     states[state + STEP] = step;
     states[state + HIGHEST] = highest;
     states[state + ENERGY] = energy;
+    states[state + STUNNED] = stunned;
+    states[state + BRANCHES_GONE] = f32(branches_gone);
     for (var i = 0u; i < PARTICLES; i++) {
         states[state + i * 4u] = pos[i].x;
         states[state + i * 4u + 1u] = pos[i].y;

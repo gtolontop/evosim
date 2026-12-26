@@ -265,8 +265,9 @@ fn draw_lizard(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let mut painter = Painter::default();
-    scenery::draw_patches(&mut painter, &Tree::exam(stage.tree));
+    scenery::draw_patches(&mut painter, stage.creature.tree());
     lizard::draw(&mut painter, &stage.creature, stage.xray);
+    scenery::draw_falling_branches(&mut painter, &stage.creature);
     meshes.insert(&mesh.0, painter.into_mesh());
 }
 

@@ -13,6 +13,9 @@ use crate::{champion::Champion, config::Config};
 /// Each tree is replaced after this many generations, one tree at a time, so
 /// that lizards cannot learn them by heart.
 pub const TREE_LIFE: u64 = 30;
+/// Branches only fall on trees that come after this generation: lizards learn to
+/// climb first. The exam has them from the start.
+const CALM_UNTIL: u64 = 400;
 /// Generations between two exchanges among families.
 const EXCHANGE: u32 = 50;
 const CHECKPOINT: u32 = 50;
@@ -179,7 +182,15 @@ fn live(families: &mut [Vec<Lizard>], simulator: &Simulator, config: &Config, ge
     let count = config.trees as u64;
     let age = |slot: u64| u64::from(generation) + slot * TREE_LIFE / count;
     let trees: Vec<Tree> = (0..count)
-        .map(|slot| Tree::new(mix(!config.seed, age(slot) / TREE_LIFE * count + slot)))
+        .map(|slot| {
+            let number = age(slot) / TREE_LIFE;
+            let tree = Tree::new(mix(!config.seed, number * count + slot));
+            if number * TREE_LIFE < CALM_UNTIL {
+                tree.calm()
+            } else {
+                tree
+            }
+        })
         .collect();
     let is_new: Vec<bool> = (0..count).map(|slot| age(slot).is_multiple_of(TREE_LIFE)).collect();
 
@@ -235,7 +246,13 @@ mod tests {
     use super::*;
 
     fn evolve(from: Option<Checkpoint>) -> (Vec<Champion>, Vec<Checkpoint>) {
-        let config = Config { population: 40, families: 2, generations: 52, ..Default::default() };
+        let config = Config {
+            population: 200,
+            families: 2,
+            trees: 3,
+            generations: 52,
+            ..Default::default()
+        };
         let (mut champions, mut checkpoints) = (Vec::new(), Vec::new());
         run(
             &config,
@@ -259,7 +276,8 @@ mod tests {
     fn champions_improve_and_stopped_runs_carry_on_the_same() {
         let (champions, mut checkpoints) = evolve(None);
         assert_eq!((champions.len(), checkpoints.len()), (53, 2));
-        assert!(champions[52].fitness > champions[0].fitness);
+        // The trees change, so only the exam can be compared.
+        assert!(champions[52].height > champions[0].height + 1.0);
 
         let (rest, _) = evolve(checkpoints.pop());
         assert_eq!(rest.len(), 3);

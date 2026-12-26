@@ -3,7 +3,7 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
-use evosim_core::{Tree, GROUND_Y, TRUNK_HALF_WIDTH};
+use evosim_core::{tree::BRANCH_SIZE, Creature, Tree, GROUND_Y, TRUNK_HALF_WIDTH};
 
 use crate::paint::{rgb, smooth, Painter};
 
@@ -275,6 +275,35 @@ pub fn draw_patches(painter: &mut Painter, tree: &Tree) {
         painter.fan(&outline(1.04), rgb(0x5e2c22));
         painter.fan(&outline(0.94), rgb(0xe9c79a));
         painter.fan(&outline(0.62), rgb(0xf3dab2));
+    }
+}
+
+pub fn draw_falling_branches(painter: &mut Painter, lizard: &Creature) {
+    for (center, seed) in lizard.tree().branches(lizard.time()).zip(0..) {
+        if center.y < GROUND_Y {
+            continue;
+        }
+        let along = Vec2::from_angle((noise(seed + 700) - 0.5) * 0.2);
+        let at = |x: f32, y: f32| center + along.rotate(Vec2::new(x, y));
+        let (length, half) = (BRANCH_SIZE.x, BRANCH_SIZE.y);
+        // A broken twig with its leaves, trailing behind.
+        painter.line(at(0.1, 0.0), at(0.32, 0.42), 0.07, rgb(0x573820));
+        for (x, y, angle) in [(0.3, 0.4, 0.5), (0.32, 0.44, 1.5), (0.26, 0.36, 2.5)] {
+            let leaf = at(x, y) + Vec2::from_angle(angle) * 0.15;
+            painter.ellipse(leaf, Vec2::new(0.19, 0.08), angle, rgb(0x9fb728));
+        }
+        painter.quad(
+            [at(-length, -half), at(length, -half), at(length, half), at(-length, half)],
+            rgb(0x4a2f1b),
+        );
+        painter.quad(
+            [at(-length, 0.02), at(length, 0.02), at(length, half), at(-length, half)],
+            rgb(0x7d5533),
+        );
+        for side in [-1.0, 1.0] {
+            let angle = along.to_angle();
+            painter.ellipse(at(side * length, 0.0), Vec2::new(0.06, half), angle, rgb(0xe9c79a));
+        }
     }
 }
 

@@ -1,9 +1,10 @@
 //! A small neural network that corrects the gait according to what the lizard
 //! sees and feels. Evolution sets its weights; it does not learn during a life.
 
-/// Clock (2), place on the trunk, tilt, next two patches (3 each), and whether
-/// each foot is over smooth wood (4).
-pub const INPUTS: usize = 14;
+/// Clock (2), place on the trunk, tilt, next two patches (3 each), whether each
+/// foot is over smooth wood (4), and which
+/// way to dodge the next branch and how badly.
+pub const INPUTS: usize = 16;
 pub const HIDDEN: usize = 8;
 /// Four shoulders and hips, four elbows and knees, four grips.
 pub const OUTPUTS: usize = 12;

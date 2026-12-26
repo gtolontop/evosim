@@ -25,8 +25,8 @@ impl Default for Config {
         Self {
             population: 1000,
             families: 10,
-            trees: 3,
-            generations: 200,
+            trees: 10,
+            generations: 1000,
             seed: 1,
             mutation: MutationConfig::default(),
         }
@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn missing_settings_use_the_defaults() {
         let config: Config = toml::from_str("population = 50\n[mutation]\nrate = 0.5").unwrap();
-        assert_eq!((config.population, config.generations), (50, 200));
+        assert_eq!((config.population, config.generations), (50, 1000));
         assert_eq!((config.mutation.rate, config.mutation.strength), (0.5, 0.4));
     }
 

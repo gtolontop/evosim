@@ -1,18 +1,16 @@
 # evosim
 
-Lizards that learn to climb, by natural selection alone. Their feet slip on the
-pale wood: a tiny brain sees it coming, and new trees keep them on their toes.
+Lizards that learn to climb and to dodge falling branches, by natural selection alone.
 
 ![A lizard climbing the trunk](docs/climb.png)
 
 ```bash
-cargo run --release -- run      # evolve
-cargo run --release -- watch    # watch the best one
+cargo run --release -- run --gpu    # evolve
+cargo run --release -- watch        # watch the best one
 ```
 
-Add `--live` to `watch` to follow a run in progress, and `--resume` to `run` to carry
-on with a stopped one. With a good graphics card, `--gpu --trees 30` is far faster and
-learns better. You need [Rust](https://rustup.rs).
+Add `--live` to `watch` to follow a run in progress. Without a graphics card, leave out
+`--gpu`: it works, only much slower. You need [Rust](https://rustup.rs).
 
 ![The same lizard, with its bones and muscles](docs/xray.png)
 

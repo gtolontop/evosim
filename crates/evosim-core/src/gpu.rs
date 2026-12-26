@@ -14,7 +14,7 @@ use crate::{
     creature::*,
     phenotype::{BEND_RANGE, ROOT_RANGE},
     solver::DRIFT_CORRECTION,
-    tree::{Tree, FIRST, PATCHES, SLICE},
+    tree::{Tree, BRANCHES, BRANCH_SIZE, FALL_SPEED, FIRST, PATCHES, SLICE},
 };
 
 /// Windows resets a card that stays busy for too long, so lives are cut in parts.
@@ -36,7 +36,9 @@ const ROD_IMPULSES: usize = PARTICLES * 4;
 const JOINT_IMPULSES: usize = ROD_IMPULSES + BONES;
 const ENERGY: usize = JOINT_IMPULSES + 8;
 const HIGHEST: usize = ENERGY + 1;
-const STEP: usize = HIGHEST + 1;
+const STUNNED: usize = HIGHEST + 1;
+const BRANCHES_GONE: usize = STUNNED + 1;
+const STEP: usize = BRANCHES_GONE + 1;
 const STATE_LEN: usize = STEP + 1;
 
 pub struct Gpu {
@@ -100,9 +102,11 @@ impl Gpu {
             .iter()
             .flat_map(|tree| {
                 assert_eq!(tree.patches().len(), PATCHES as usize, "bare trees are not supported");
-                tree.patches()
+                let patches =
+                    tree.patches().iter().map(|p| [p.center.x, p.center.y, p.radius.x, p.radius.y]);
+                patches.chain(tree.branches(0.0).map(|b| [b.x, b.y, 0.0, 0.0]))
             })
-            .flat_map(|p| [p.center.x, p.center.y, p.radius.x, p.radius.y])
+            .flatten()
             .collect();
 
         self.simulate(&fixed, &states, &patches, lives.len())
@@ -205,6 +209,8 @@ fn shader() -> String {
         ("JOINT_IMPULSES", JOINT_IMPULSES),
         ("ENERGY", ENERGY),
         ("HIGHEST", HIGHEST),
+        ("STUNNED", STUNNED),
+        ("BRANCHES_GONE", BRANCHES_GONE),
         ("STEP", STEP),
         ("STATE_LEN", STATE_LEN),
     ] {
@@ -212,6 +218,7 @@ fn shader() -> String {
     }
     for (name, value) in [
         ("PATCHES", PATCHES as usize),
+        ("BRANCHES", BRANCHES as usize),
         ("SUBSTEPS", SUBSTEPS),
         ("ITERATIONS", ITERATIONS),
         ("STEPS_AT_ONCE", STEPS_AT_ONCE as usize),
@@ -228,6 +235,14 @@ fn shader() -> String {
         ("TRUNK_HALF_WIDTH", TRUNK_HALF_WIDTH),
         ("FATAL_FALL", FATAL_FALL),
         ("TEARING", TEARING),
+        ("TOP_SPEED", TOP_SPEED),
+        ("DISQUALIFIED", DISQUALIFIED),
+        ("STUN", STUN as f32),
+        ("SIGHT", SIGHT),
+        ("DANGER_WIDTH", DANGER_WIDTH),
+        ("FALL_SPEED", FALL_SPEED),
+        ("BRANCH_REACH_X", BRANCH_SIZE.x + GIRTH),
+        ("BRANCH_REACH_Y", BRANCH_SIZE.y + GIRTH),
         ("BRAIN_REACH", BRAIN_REACH),
         ("GRAVITY", GRAVITY),
         ("AIR_DRAG", AIR_DRAG),

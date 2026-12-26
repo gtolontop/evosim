@@ -11,7 +11,7 @@ use crate::{
     brain::INPUTS,
     phenotype::{Phenotype, Pose, BEND_RANGE, POSES, ROOT_RANGE},
     solver::{Bone, Joint, Point, Rod},
-    tree::{Patch, Tree},
+    tree::{Patch, Tree, BRANCH_SIZE},
 };
 
 /// Length of one step, in seconds.
@@ -26,8 +26,22 @@ pub const TRUNK_HALF_WIDTH: f32 = 2.0;
 
 /// Lizards that drop this far below their highest point are dead.
 pub(crate) const FATAL_FALL: f32 = 3.0;
+/// No muscle can throw a lizard up faster than this, in metres per second. One
+/// that does is abusing the physics, by straining against itself until the
+/// simulation blows up.
+pub(crate) const TOP_SPEED: f32 = 12.0;
+/// Energy given to cheaters, so that they come last.
+pub(crate) const DISQUALIFIED: f32 = 1e30;
 /// Feet slip when they pull a bone this far out of shape, in metres.
 pub(crate) const TEARING: f32 = 0.03;
+/// Steps during which a lizard hit by a branch cannot hold on.
+pub(crate) const STUN: u32 = 60;
+/// Half the width of a lizard, without its legs.
+pub(crate) const GIRTH: f32 = 0.12;
+/// How far up lizards see branches coming, in metres.
+pub(crate) const SIGHT: f32 = 10.0;
+/// Branches further than this to the side are no danger, in metres.
+pub(crate) const DANGER_WIDTH: f32 = 1.3;
 /// How far a unit of brain output turns a joint, in radians.
 pub(crate) const BRAIN_REACH: f32 = 1.1;
 
@@ -82,6 +96,10 @@ pub struct Creature {
     activation: [[f32; MUSCLE_GROUPS]; 2],
     energy: f32,
     highest: f32,
+    /// Steps left before it can hold on again.
+    stunned: u32,
+    /// Branches that have already hit it, or fallen before one that did.
+    branches_gone: usize,
     steps: u32,
 }
 
@@ -111,6 +129,8 @@ impl Creature {
             activation: [[0.0; MUSCLE_GROUPS]; 2],
             energy: 0.0,
             highest: 0.0,
+            stunned: 0,
+            branches_gone: 0,
             steps: 0,
         }
     }
@@ -130,15 +150,20 @@ impl Creature {
 
     /// Advances the lizard by [`DT`].
     pub fn step(&mut self) {
+        let before = self.height();
         let turns = self.time() / self.phenotype.period;
         let mut pose = self.phenotype.poses[(turns.fract() * POSES as f32) as usize % POSES];
         self.correct(&mut pose, turns);
-        self.update_grips(&pose);
+        self.meet_branches();
         self.activation = [[0.0; MUSCLE_GROUPS]; 2];
         for _ in 0..SUBSTEPS {
+            self.update_grips(&pose);
             self.substep(&pose, DT / SUBSTEPS as f32);
         }
         self.swing_tail();
+        if self.height() - before > TOP_SPEED * DT {
+            self.energy = DISQUALIFIED;
+        }
         self.highest = self.highest.max(self.height());
         self.steps += 1;
     }
@@ -163,6 +188,13 @@ impl Creature {
         for (input, limb) in inputs[10..].iter_mut().zip(LIMBS) {
             *input = f32::from(self.tree.is_smooth(self.points[limb.end].pos));
         }
+        if let Some(branch) = self.tree.branches(self.time()).find(|b| b.y > pelvis.y) {
+            let aside = chest.x - branch.x;
+            let closeness = (1.0 - (branch.y - chest.y) / SIGHT).clamp(0.0, 1.0);
+            let danger = closeness * (1.0 - aside.abs() / DANGER_WIDTH).max(0.0);
+            inputs[14] = if aside < 0.0 { -danger } else { danger };
+            inputs[15] = danger;
+        }
 
         let output = self.phenotype.brain.think(&inputs);
         let turn = |angle: f32, by: f32, range: RangeInclusive<f32>| {
@@ -175,6 +207,30 @@ impl Creature {
         }
     }
 
+    /// A branch stuns the lizard when it falls on its back or its head.
+    fn meet_branches(&mut self) {
+        self.stunned = self.stunned.saturating_sub(1);
+        let (chest, pelvis) = (self.points[CHEST].pos, self.points[PELVIS].pos);
+        let head = chest + (chest - pelvis) * 0.5;
+        let reach = BRANCH_SIZE + Vec2::splat(GIRTH);
+        for (i, branch) in self.tree.branches(self.time()).enumerate().skip(self.branches_gone) {
+            let touches = |p: Vec2| (p - branch).abs().cmplt(reach).all();
+            if [head, chest, (chest + pelvis) * 0.5, pelvis].into_iter().any(touches) {
+                self.stunned = STUN;
+                self.branches_gone = i + 1;
+                break;
+            }
+        }
+    }
+
+    pub fn is_stunned(&self) -> bool {
+        self.stunned > 0
+    }
+
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
     /// The smooth patches the lizard is looking at.
     pub fn seen(&self) -> [Option<&Patch>; 2] {
         self.tree.ahead(self.points[PELVIS].pos.y)
@@ -185,11 +241,12 @@ impl Creature {
             let length = self.points[bone.a].pos.distance(self.points[bone.b].pos);
             (length - bone.length).abs() > TEARING
         });
+        let slips = torn || self.stunned > 0;
         for (l, limb) in LIMBS.iter().enumerate() {
             let point = &mut self.points[limb.end];
             let on_trunk = point.pos.x.abs() <= TRUNK_HALF_WIDTH && point.pos.y > GROUND_Y;
             self.holding[l] =
-                !torn && pose.grip[l] > 0.0 && on_trunk && !self.tree.is_smooth(point.pos);
+                !slips && pose.grip[l] > 0.0 && on_trunk && !self.tree.is_smooth(point.pos);
             if self.holding[l] {
                 point.vel = Vec2::ZERO;
                 point.inv_mass = 0.0;
@@ -323,7 +380,7 @@ impl Creature {
     }
 
     pub fn is_dead(&self) -> bool {
-        self.height() < self.highest - FATAL_FALL
+        self.height() < self.highest - FATAL_FALL || self.energy >= DISQUALIFIED
     }
 
     /// Height of the middle of the back above the starting point.
@@ -486,6 +543,21 @@ mod tests {
             weighted / masses.iter().sum::<f32>()
         };
         assert!((fall(-0.9) - fall(0.9)).abs() < 0.02, "{} and {}", fall(-0.9), fall(0.9));
+    }
+
+    #[test]
+    fn branches_stun_each_time_once() {
+        // Hanging still, right under the first branch.
+        let tree = (0..).map(Tree::new).find(|t| t.branches(0.0).next().unwrap().x.abs() < 0.3);
+        let mut lizard = Creature::new(&Genome::new(vec![0.1; GENOME_LEN]), &tree.unwrap());
+        let mut stuns = 0;
+        while lizard.time() < 3.0 && !lizard.is_dead() {
+            let before = lizard.is_stunned();
+            lizard.step();
+            stuns += u32::from(lizard.is_stunned() && !before);
+            assert!(!lizard.is_stunned() || lizard.holding() == [false; 4]);
+        }
+        assert_eq!(stuns, 1);
     }
 
     #[test]

@@ -35,6 +35,10 @@ fn draw_gaze(painter: &mut Painter, lizard: &Creature) {
         painter.line(lizard.position(CHEST), patch.center, 0.018, rgb(BONE).with_alpha(0.5));
         painter.circle(patch.center, 0.06, rgb(BONE));
     }
+    let pelvis = lizard.position(PELVIS).y;
+    if let Some(branch) = lizard.tree().branches(lizard.time()).find(|b| b.y > pelvis) {
+        painter.line(lizard.position(CHEST), branch, 0.018, rgb(MUSCLE_WORKING).with_alpha(0.6));
+    }
 }
 
 fn draw_body(painter: &mut Painter, lizard: &Creature) {
@@ -63,6 +67,13 @@ fn draw_body(painter: &mut Painter, lizard: &Creature) {
 
     for side in [-1.0, 1.0] {
         let eye = at(0.33) + up.perp() * side * 0.125;
+        if lizard.is_stunned() {
+            for tilt in [0.8, -0.8] {
+                let arm = Vec2::from_angle(up.to_angle() + tilt) * 0.06;
+                painter.line(eye - arm, eye + arm, 0.026, rgb(0x14180f));
+            }
+            continue;
+        }
         painter.ellipse(eye, Vec2::new(0.065, 0.034), up.to_angle() + side * 0.12, rgb(0x14180f));
         painter.circle(eye + up * 0.025, 0.012, rgb(0xffffff));
     }

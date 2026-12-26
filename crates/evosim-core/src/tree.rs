@@ -1,4 +1,5 @@
-//! The tree to climb: rough bark, with smooth patches where no foot can hold.
+//! The tree to climb: rough bark, with smooth patches where no foot can hold,
+//! and branches that fall along the trunk.
 
 use glam::Vec2;
 
@@ -10,6 +11,15 @@ pub(crate) const PATCHES: u32 = 36;
 /// Patches stop growing after this many.
 const HARDEST: f32 = 12.0;
 
+pub(crate) const BRANCHES: u32 = 10;
+/// Height the first branch falls from, and distance between two branches.
+const FIRST_BRANCH: f32 = 9.0;
+const BRANCH_GAP: f32 = 12.0;
+/// In metres per second.
+pub const FALL_SPEED: f32 = 4.0;
+/// Half the length and half the thickness of a branch.
+pub const BRANCH_SIZE: Vec2 = Vec2::new(0.7, 0.14);
+
 /// An ellipse of smooth wood.
 #[derive(Debug, Clone, Copy)]
 pub struct Patch {
@@ -20,13 +30,15 @@ pub struct Patch {
 #[derive(Debug, Clone, Default)]
 pub struct Tree {
     patches: Vec<Patch>,
+    /// Where each branch is when the climb starts, from the lowest to the highest.
+    branches: Vec<Vec2>,
 }
 
 impl Tree {
     /// Trees kept for measuring progress. Lizards never train on them.
     pub const EXAMS: u32 = 12;
 
-    /// A tree without any smooth patch.
+    /// A tree without any trap.
     pub fn bare() -> Self {
         Self::default()
     }
@@ -43,7 +55,19 @@ impl Tree {
                 radius: Vec2::new(0.5 + 0.55 * growth, 0.35 + 0.4 * growth) * size,
             }
         });
-        Self { patches: patches.collect() }
+        let branches = (0..BRANCHES).map(|i| {
+            // Numbers that the patches do not use.
+            let noise = |salt: u64| noise(seed, 1000 + u64::from(i) * 2 + salt);
+            let height = FIRST_BRANCH + BRANCH_GAP * i as f32 + 6.0 * noise(1) - 3.0;
+            Vec2::new(3.2 * noise(0) - 1.6, height)
+        });
+        Self { patches: patches.collect(), branches: branches.collect() }
+    }
+
+    /// The same tree, with its branches already on the ground.
+    pub fn calm(mut self) -> Self {
+        self.branches.fill(Vec2::new(0.0, -1000.0));
+        self
     }
 
     pub fn exam(number: u32) -> Self {
@@ -52,6 +76,11 @@ impl Tree {
 
     pub fn patches(&self) -> &[Patch] {
         &self.patches
+    }
+
+    /// Where the branches are at this time of the climb, from the lowest up.
+    pub fn branches(&self, time: f32) -> impl Iterator<Item = Vec2> + '_ {
+        self.branches.iter().map(move |b| Vec2::new(b.x, b.y - FALL_SPEED * time))
     }
 
     pub fn is_smooth(&self, point: Vec2) -> bool {
