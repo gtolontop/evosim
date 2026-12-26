@@ -175,15 +175,14 @@ fn ground(painter: &mut Painter) {
     let bark = rgb(0x6d4a2c);
     let leaves = [rgb(0x4d6b1c), rgb(0x86a024), rgb(0xa9bf35)];
 
-    // Slim trees on both sides, with foliage all the way up.
-    for (x, seed) in [(-9.0, 1), (9.6, 2)] {
-        painter.rect(Vec2::new(x - 0.55, GROUND_Y), Vec2::new(x + 0.1, TOP), bark);
-        painter.rect(Vec2::new(x + 0.1, GROUND_Y), Vec2::new(x + 0.55, TOP), rgb(0x573820));
-        for i in 0..22 {
-            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let y = GROUND_Y + 6.0 + i as f32 * 3.9 + noise(i * 7 + seed) * 1.6;
-            branch(painter, Vec2::new(x, y), side * 1.9, 0.85, i + seed * 100, leaves);
-        }
+    // A slim tree with foliage all the way up. The left side stays clear for the labels.
+    let (x, seed) = (9.6, 2);
+    painter.rect(Vec2::new(x - 0.55, GROUND_Y), Vec2::new(x + 0.1, TOP), bark);
+    painter.rect(Vec2::new(x + 0.1, GROUND_Y), Vec2::new(x + 0.55, TOP), rgb(0x573820));
+    for i in 0..22 {
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let y = GROUND_Y + 6.0 + i as f32 * 3.9 + noise(i * 7 + seed) * 1.6;
+        branch(painter, Vec2::new(x, y), side * 1.9, 0.85, i + seed * 100, leaves);
     }
 
     palm(
@@ -263,17 +262,9 @@ fn tree(painter: &mut Painter) {
     const ROW_HEIGHT: f32 = 1.5;
     let rows = ((TOP - GROUND_Y) / ROW_HEIGHT) as u32;
 
-    for i in 0..9 {
-        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-        let from = Vec2::new(side * TRUNK_HALF_WIDTH, 1.5 + i as f32 * 8.0);
-        branch(
-            painter,
-            from,
-            side * 2.9,
-            1.5,
-            i + 300,
-            [rgb(0x5d7a1d), rgb(0x9fb728), rgb(0xc4d640)],
-        );
+    for i in (0..9).step_by(2) {
+        let from = Vec2::new(TRUNK_HALF_WIDTH, 1.5 + i as f32 * 8.0);
+        branch(painter, from, 2.9, 1.5, i + 300, [rgb(0x5d7a1d), rgb(0x9fb728), rgb(0xc4d640)]);
     }
 
     let corner = |column: u32, row: u32| {
